@@ -1,0 +1,14 @@
+.aidev/
+.github/
+.vscode/
+graphify-out/
+data/
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.bak*
+__pycache__/
+test/cj*.txt
+test/.admin-pw

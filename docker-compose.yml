@@ -1,0 +1,19 @@
+name: nakupy
+
+services:
+  nakupy:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${NAKUPY_HOST_PORT:-8098}:8098"
+    env_file:
+      - path: .env          # AZURE_FOUNDRY_ENDPOINT, AZURE_FOUNDRY_KEY (viz .env.example)
+        required: false
+    volumes:
+      - ./data:/data        # DB + faktury + obrázky = vše, co se zálohuje
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

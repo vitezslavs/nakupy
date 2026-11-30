@@ -1,0 +1,255 @@
+# Design „Rodinný šuplík“ · Nákupy
+
+> **Závazný dokument pro každého, kdo mění vzhled Nákupů (člověk i agent).**
+> Verze 1.2 · 2026-11-29 · **nasazeno v `app.py`** · zdroj pravdy: `docs/design/nakupy.css` (aplikace ho servíruje přímo) + prototyp `docs/design/prototyp/*.html`.
+> Než cokoli změníš na UI, otevři `prototyp/styleguide.html` a podívej se na snímky v `screens/`.
+
+![Věci, desktop](screens/index-1440.png)
+
+## 1. Koncept v jedné větě
+
+Každá rodina má šuplík, kam padají účtenky a záruční listy. Nákupy jsou **ten šuplík, jen s pořádkem**.
+Celé UI stojí na fyzických předmětech, které zná každý, i ten, kdo s počítači moc neumí:
+
+| Předmět | Komponenta | Co sděluje |
+|---|---|---|
+| **Šuplík** (petrolejové čelo s mosaznou úchytkou, nahoře vykukují papírky) | `.supl` | „Sem vhoď doklad.“ Nahrání je hlavní akce aplikace. |
+| **Tiskárna účtenek** (štěrbina, ze které jede papír) | `.tiskarna` | „Doklad se čte, chvíli to trvá.“ |
+| **Visačka s cenovkou** (karta věci, tmavá cenovka na provázku) | `.visacka` + `.visacka-cena` | Jedna koupená věc a kolik stála. |
+| **Účtenka** (papír se zoubky dole, strojové písmo, tečky k ceně) | `.uctenka` | Doklad: obchod, položky, součet. |
+| **Razítko** (kulaté, pootočené, barva podle stavu) | `.razitko` | Záruka nebo stav dokladu. Je vidět na první pohled. |
+| **Kartotéka** (záložky kategorií jako u šanonu) | `.zalozky` | Třídění věcí. |
+| **Polaroid** (fotka věci v bílém rámečku) | `.polaroid` | Detail věci. |
+| **Cedulka v mosazném rámečku** | `.cedulka` | Přihlášení správce do Správy. |
+
+Metaforu drž. Nový prvek si nejdřív představ jako předmět z domácnosti (lísteček, sponka, šňůrka,
+přihrádka). Teprve když žádný nesedí, použij obyčejnou `.karta`.
+
+## 2. Principy (v tomhle pořadí, když se perou)
+
+1. **Jasné na první pohled.** Uživatel nemusí nic vědět o aplikacích. Každá obrazovka má jednu hlavní akci
+   (jediné rajčatové tlačítko). Stav říká barva, ikona **i slovo**, nikdy jen barva.
+2. **Lidská řeč.** „Záruka končí za 34 dní“, ne „warranty_end 2027-01-02“. Viz §7.
+3. **Velké cíle pro prsty.** Ovládací prvky mají aspoň 48 px (`--dotyk`), text 17 px, mobil první (375 px).
+4. **Hravé, ne dětské.** Hravost je v tvarech a materiálech (papír, razítko, cenovka), ne v neonu ani v animacích.
+   Barvy jsou tlumené, „zemité“. Žádné gradienty přes celé plochy, žádný glassmorphism, žádná neonová záře.
+5. **Bez JS, když to jde.** Všechno v prototypu je čisté HTML + CSS (`<details>`, `:has`, `:focus-within`, radio
+   v `.segment`). JS jen na opravdové chování (náhled vybraného souboru, drag-and-drop třída `.nad` na šuplíku).
+
+## 3. Barvy
+
+Tokeny jsou v `:root` v `nakupy.css`. **Nikdy nepiš hex do komponent, vždy `var(--…)`.**
+
+| Token | Hex | Role | Kontrast na `--papir` |
+|---|---|---|---|
+| `--papir` | `#F4EDE1` | pozadí stránky (+ jemný tečkovaný rastr 22 px) | – |
+| `--papir-2` | `#EBE2D2` | zapuštěné plochy, prázdná osa záruky, segment | – |
+| `--bila` | `#FFFCF6` | karty, pole, účtenky (teplá bílá, nikdy `#fff` na velké ploše) | – |
+| `--linka` | `#DCCFB8` | okraje polí, přerušované čáry | – |
+| `--ink` | `#1D2733` | text, cenovka, aktivní záložka | 13,0 : 1 |
+| `--mute` | `#5A6470` | vedlejší text | 5,2 : 1 |
+| `--rajce` | `#C2421F` | **jen** plné hlavní tlačítko, „+“ v liště, logo. Bílý text na něm 5,1 : 1 | 4,4 (jako text nepoužívat) |
+| `--petrolej` | `#1C5A61` | šuplík, odkazy, fokus | 6,7 : 1 |
+| `--salvej` | `#2F6E48` | záruka platí, hotovo, úspěch | 5,2 : 1 |
+| `--horcice` / `--horcice-text` | `#E0A526` / `#8A5A00` | záruka končí, čeká se. Plocha hořčice, text vždy `--horcice-text` nebo `--ink` | text 5,1 : 1 |
+| `--svestka` | `#6A4787` | kolečko přihlášeného správce (`.ja`), zaškrtávátka. Do v1.2 „rodina / sdílené“: sdílení je zrušené, všechno je společné | 6,3 : 1 |
+| `--cihla` | `#9B2C20` | chyba, mazání | 6,5 : 1 |
+| `--vybledle` | `#6B655B` | záruka skončila (vybledlé razítko, žádný poplach) | 4,6 : 1 na bílé |
+
+Každá barva stavu má světlou variantu `-sv` pro pozadí zpráv a štítků.
+
+**Kategorie** mají jemný tón pozadí dlaždice (`style="--kat:…"`). Do `app.py` patří jako slovník `CAT_COLOR`
+vedle `CAT_ICON`:
+
+| Kategorie | `--kat` | | Kategorie | `--kat` |
+|---|---|---|---|---|
+| Elektronika 💻 | `#DCE6EE` | | Hračky a děti 🧸 | `#FBE6C2` |
+| Domácí spotřebiče 🧺 | `#DDEBE4` | | Zahrada 🌱 | `#E1EDCF` |
+| Oblečení a obuv 👕 | `#F2DFE4` | | Auto-moto 🚗 | `#DFE2E8` |
+| Nábytek a bydlení 🛋️ | `#EEE1CC` | | Knihy a média 📚 | `#E9E0F0` |
+| Nářadí a dílna 🔧 | `#E6E1D6` | | Drogerie a kosmetika 🧴 | `#F5E0D6` |
+| Sport a outdoor ⚽ | `#D9EDE6` | | Potraviny 🥫 | `#F3E9C4` |
+| (jiná / nová) | `--papir-2` | | | |
+
+## 4. Písmo
+
+Self-hosted (OFL) v `docs/design/fonts/`, `@font-face` v `fonts.css` (latin + latin-ext = česká diakritika).
+Google Fonts přímo z prohlížeče **ne** (Referer s doménou, viz rozcestník; a soukromí).
+
+| Rodina | Použití | Poznámka |
+|---|---|---|
+| **Fraunces** (`--f-display`) | nadpisy, ceny, čísla v přehledu, cenovka | variabilní, `font-variation-settings:"SOFT" 100,"opsz" 72` = měkké, přátelské tvary |
+| **Atkinson Hyperlegible Next** (`--f-text`) | veškerý text a ovládání | navržené pro slabozraké: rozliší Il1 / 0O. Klíčové pro méně zkušené uživatele |
+| **JetBrains Mono** (`--f-mono`) | účtenky, čísla dokladů, razítka, log | „pokladní“ písmo |
+
+Velikosti: `h1` clamp 30–44 px, `h2` 22–28 px, text 17 px, vedlejší 15 px, nic menšího než 13 px (jen počty v záložkách).
+
+## 5. Komponenty
+
+Všechny jsou živě v `prototyp/styleguide.html`. Markup kopíruj z prototypu, třídy nevymýšlej nové, když existuje stávající.
+
+### Rozvržení a navigace
+- **`.horni`**: lepkavá horní lišta, logo (`logo.svg` + „Nákupy“ + „rodinný šuplík“), od 760 px záložky
+  `Věci · Doklady · Správa` (aktivní = `aria-current`, tmavá pilulka) a **jen u přihlášeného správce** `.ja` (kolečko s iniciálou
+  ve švestkové, vede na Účet správce). Bez přihlášení vpravo nic není.
+- **`.spodni`**: jen mobil (< 760 px), pevná dole: `Věci · Doklady · [+ Nahrát] · Hledat · ⚙️ Správa`.
+  Prostřední „+“ je velký rajčatový knoflík vystouplý nad lištu. `body` má kvůli ní `padding-bottom:88px`.
+- `main` max 1180 px. Sekce `.sekce` (mezera 36 px), hlavička sekce `.sekce-hlava` (nadpis vlevo, akce vpravo).
+
+### Šuplík `.supl` (nahrání)
+Petrolejové čelo, mosazná úchytka (`::before`), nad ním tři papírky `.supl-papiry i`, které při hoveru,
+fokusu nebo přetažení souboru (`.supl.nad`, přidá JS na `dragover`) povyskočí. Uvnitř: nadpis „Vhoď doklad do šuplíku“,
+jedna věta co se stane, **„Kdo doklad nahrává?“** jako `.segment` s osobami (**před** tlačítky: výběr souboru doklad hned odešle;
+povinné, zařízení si pamatuje poslední volbu v cookie `osoba`, jediná osoba je předvybraná, bez volby JS soubor neodešle a řekne proč) a **dvě** cesty:
+`📄 Vybrat soubor` (hlavní) a `📷 Vyfotit účtenku` (`accept="image/*" capture="environment"` otevře na mobilu rovnou foťák).
+Výběr i přetažení souboru odešle formulář hned (`UPLOAD_JS` v `app.py`, pod tlačítky se ukáže „Nahrávám …“), bez JS je tu `<noscript>` tlačítko.
+File input je `.vh` (skrytý, ale fokusovatelný) uvnitř `label.btn`, tlačítko dostane fokus přes `:has`.
+
+### Fronta a tiskárna `.tiskarna`
+Řádek ve frontě: vlevo animovaná tiskárna (papír vyjíždí), vpravo název souboru + „Čtu doklad… obvykle 1–3 minuty,
+stránka se sama obnoví.“ Chyba = `.tiskarna.chyba` (cihlové pozadí, papír stojí nakřivo), lidský důvod
+a co dělat dál + `Zkusit znovu`. Kontejner `.fronta` má `aria-live="polite"`.
+
+### Přehled `.prehled`
+Dvě velká čísla (počet věcí, celková hodnota) + žlutý proužek `a.pozor` „N záruk končí do 2 měsíců →“ (odkaz na
+filtr). Proužek se ukazuje **jen když N > 0**. Data jsou v DB (count/sum/`warranty_end`), nová logika je jeden SQL dotaz.
+
+### Visačka `.visacka` (karta věci)
+Dlaždice fotky `.visacka-foto` (pozadí `--kat`, foto `object-fit:contain` + `mix-blend-mode:multiply`, aby bílé pozadí
+produktových fotek splynulo; bez fotky velká ikona kategorie), **cenovka** `.visacka-cena` (inkoustová, s dírkou,
+pootočená o 4°, přesahuje pravý okraj), název (max 2 řádky), meta `obchod · datum · kdo nahrál`,
+štítky (dnes jen v prototypu) a **osa záruky** dole. Celá karta je jeden odkaz. Hover: zvednutí + pootočení −0,5°.
+Mřížka `.vitrina` (auto-fill, min 250 px), na mobilu jeden sloupec s fotkou 16:9.
+
+### Záruka: osa `.zaruka` a razítko `.razitko`
+Čtyři stavy, vždy barva + znak + slova:
+
+| Stav | Třída | Kdy | Text (vzor) |
+|---|---|---|---|
+| platí | `.z-plati` ✓ šalvěj | zbývá ≥ 60 dní | „Záruka ještě 1 rok a 3 měsíce“ |
+| končí | `.z-konci` ⏰ hořčice | 0–59 dní | „Záruka končí za 34 dní“ |
+| skončila | `.z-po` – vybledlá | po konci | „Záruka skončila 8. 11. 2025“ |
+| neznámá | `.z-nevim` ? šedá, čárkovaná osa | `warranty_end` je NULL | „Záruku jsem na dokladu nenašel“ |
+
+Osa: `style="--zbyva:0.62"` = zbývající podíl (zbývá dní / celková délka záruky, oříznout 0–1).
+Hranici 60 dní už používá `warranty_badge()` v `app.py`, drž ji.
+**Razítko** na detailu věci přesahuje roh polaroidu; na účtence (`.r-ok` / `.r-ceka` / `.r-chyba`) ukazuje stav dokladu.
+
+**Život věci:** poslední událost podle data a id nahrazuje razítko záruky: `V REKLAMACI` (`r-ceka`),
+`ROZBITÉ` (`r-chyba`), `PRODÁNO` a `VYŘAZENO` (`z-po`, `--vybledle`). Vždy `.razitko`, `role="img"` a
+`aria-label`. Na visačce malé razítko přes fotku; `.vyrazena` má fotku v odstínech šedi. Po `vyrizeno` /
+`opravene` se vrací záruka. Vyřazené jsou jen v poslední záložce „Vyřazené N“ (pokud N > 0).
+Detail má osu `.udalosti` „Co se s věcí dělo“, datum, poznámku, osobu a formuláře v `<details>`.
+Reklamační list je HTML s `print()`, tisk skryje lišty a jeho tlačítka; do prototypu se list nepřidává.
+
+### Účtenka `.uctenka` (doklad)
+Zoubkovaný spodní okraj je `mask: conic-gradient(...)`, stín proto nese obal `.uctenka-obal` (`filter: drop-shadow`).
+Hlavička = obchod (Fraunces) + datum · číslo dokladu, řádky `.uctenka-radek` (název … tečky … cena), součet,
+dole razítko stavu (`r-ok` Hotovo · `r-ceka` Čtu doklad / **Už je v šuplíku** = duplicita · `r-chyba` Chyba čtení).
+Seznam dokladů = mřížka `.uctenky`.
+
+### Detail věci `.detail`
+Vlevo `.polaroid` (od 900 px lepkavý) s razítkem záruky, vpravo: štítky, `h1`, popis `.vyrazne`, odkaz na produkt,
+**kontextová rada** (`.zprava.info`, když záruka končí: „reklamuj nejpozději …, doklad máš níž“), list faktů `.fakta`
+(`<dl>`, popisek vlevo, hodnota tučně vpravo, cena velká), akce (hlavní = „Ukázat doklad“), úprava v `<details class="uprava">`
+a úplně dole oddělená `.nebezpecne-zona` se `Smazat věc` + vysvětlením, co se stane.
+Vlastní fotka a „Zkusit fotku dohledat znovu“ jsou v `.detail-foto`: na mobilu až na konci stránky, na desktopu pod polaroidem.
+File input má styl přes `::file-selector-button` (pilulka jako `.btn`).
+
+### Formuláře
+`.pole` = `label` nad polem (tučný), pole 48 px, nápověda `small` pod polem normální větou. Zaškrtávátko `.zatrzitko`
+(22 px, švestkové). Volba z pár možností = `.segment` (radio pilulky, při víc možnostech se zalomí), ne `select`. Hledání `.hledat` (kulaté pole s lupou z CSS). Dvousloupec `.mrizka-2` od 760 px.
+
+### Zprávy `.zprava`
+Úspěch (šalvěj ✓), `.info` (hořčice i), `.chyba` (cihla ✗). Vždy celá věta, co se stalo a co dál.
+
+### Prázdný stav `.prazdno`
+Ilustrace prázdného šuplíku (inline SVG ve styleguidu) + „Šuplík je zatím prázdný“ + jedno hlavní tlačítko.
+
+### Přihlášení `.cedulka`
+Jen pro správce (věci a doklady přihlášení nepotřebují). Jediný formulář na stránce v mosazném rámečku se šroubky,
+tlačítko „Otevřít Správu“, pod ním odkaz „← Zpět na věci“. Bez spodní lišty.
+
+### Správa a Provoz
+Osoby („Kdo nahrává doklady“) jsou `.karta` pod sebou s akcemi v `.akce` (na 375 px se zalomí; tabulka se tam nevešla),
+kategorie jsou v `.tabulka`, log `.log` je tmavý (inkoust) s monospace. Správa je pro technického
+správce, ale stejné tokeny, tlačítka a zprávy.
+
+## 6. Pohyb
+
+Krátký a fyzický: zvednutí karty (180 ms), stisk tlačítka „dolů“ o 3 px, povyskočení papírků v šuplíku (pružina),
+tiskárna (2,4 s smyčka, jen když se opravdu čte). `prefers-reduced-motion` vše vypne. Nic nebliká, nic se netočí.
+
+## 7. Hlas a texty (čeština, tykání)
+
+- Tykáme, krátké věty, slovesa: „Vhoď“, „Vyfoť“, „Vyber, kdo nahrává“. Aplikace mluví v 1. osobě jako pomocník:
+  „Čtu doklad“, „Záruku jsem nenašel“.
+- **Slovník:** doklad (= faktura i účtenka) · věc · záruka · rodina (= všichni, všechno je společné) · šuplík (= celá evidence).
+  Nikdy: upload, LLM, AI, položka faktury, invoice, pending, error, sdílení s ID.
+- Čísla: `18 490 Kč` (mezera jako oddělovač tisíců, bez „,00“), data `2. 1. 2027`, relativně „včera“, „dnes 17:42“.
+- Doba záruky lidsky: < 60 dní „za N dní“, jinak „N měsíců“ / „1 rok a 3 měsíce“ / „2 roky“.
+- Chyba = co se stalo + co udělat: „Doklad je rozmazaný nebo to není faktura. Zkus ho vyfotit znovu a ostřeji.“
+- Mazání vždy říká důsledek: „Doklad zůstane, smaže se jen tahle věc.“
+
+## 8. Přístupnost (minimum, neslevovat)
+
+Kontrast textu ≥ 4,5 : 1 (tabulka §3), fokus = 3px petrolejový obrys všude, ovládání ≥ 48 px, stav nikdy jen barvou,
+`lang="cs"`, `label` u každého pole, dekorace `aria-hidden`, razítko má `role="img"` + `aria-label`, fronta `aria-live`.
+
+## 9. Co je v prototypu záměrně jinak než v dnešním `app.py`
+
+| Dnes | Nově | Proč |
+|---|---|---|
+| menu „Faktury“ | **„Doklady“** (URL `/faktury` může zůstat) | účtenka není faktura, „doklad“ pokryje obojí |
+| select „Moje i sdílené“ | segment `Vše · <osoby>` = kdo nahrál (v1.2; do té doby `Vše · Moje · 👪 Rodiny`) | méně kliků, vidět všechny volby |
+| select kategorií | záložky `.zalozky` s počty | vidět, co v šuplíku je |
+| záruka jako text | osa + 4 stavy + razítko | čitelné bez čtení |
+| jen „Nahrát“ | + „Vyfotit účtenku“ (`capture`) | na mobilu to je hlavní cesta |
+| žádný přehled | `.prehled` + upozornění na končící záruky | hlavní užitek evidence |
+| 👪 emoji jako stav sdílení | `.stitek.rodina` (švestková); od v1.2 sdílení není, štítek se nepoužívá | jednotný význam barvy |
+
+## 10. Jak je design zapojený v `app.py`
+
+| Kde | Co |
+|---|---|
+| `GET /static/<soubor>` a `/static/fonts/<soubor>` | servíruje `nakupy.css`, `fonts.css`, `logo.svg`, `favicon.svg`, `fonts/*.woff2` přímo z `docs/design/` (regex `[\w-]+` = žádné `../`), cache 7 dní |
+| `STATIC_V` | `?v=<mtime nakupy.css>` u odkazu na CSS. Počítá se **při startu**: po změně CSS `systemctl --user restart nakupy`, jinak prohlížeče drží staré CSS |
+| `page(title, body, admin, refresh, active, bare)` | `.horni` + `.spodni` pro každého; `admin` = přihlášený správce (`.ja`), `bare` = jen přihlášení; `active` ∈ `veci, doklady, sprava` |
+| `warranty()` / `warranty_bar()` / `warranty_stamp()` | 4 stavy záruky, lidský text (`pl()`, `span_text()` = české tvary), `--zbyva` |
+| `index()` | `.prehled` → `.supl` (+ `person_seg()` = kdo nahrává) → `queue()` (`.tiskarna`) → filtr (`.hledat`, `.segment` kdo nahrál `?kdo=<id>`, jen když věci má víc osob), `.zalozky` s počty, `.vitrina` / `.prazdno`; filtr `?z=konci` = záruka do 60 dní |
+| `item_page()`, `receipt()`, `invoices_page()`, `invoice_page()` | detail věci, účtenka (sdílená funkce pro seznam i detail dokladu) |
+| `account_page()` (je tu i Odhlásit), `admin_page()`, `ops_page()`, `login_page()` | `.karta`, `.tabulka`, `.log`, `.cedulka` |
+| `CAT_COLOR`, `kat()` | tóny kategorií (§3); přejmenovaná/nová kategorie = `--papir-2` |
+| `Dockerfile` | kopíruje jen CSS, fonty a loga z `docs/design/` (bez prototypu a snímků) |
+
+**Ověření po každé změně UI:**
+
+```
+python3 app.py --selftest                     # vč. textů záruky a českých tvarů
+python3 test/shots.py <soubor s heslem> <e-mail správce> [http://localhost:8098] [složka]
+```
+
+`test/shots.py` projde veřejné stránky bez přihlášení, pak se přihlásí a projde Správu, vše v 1440 i 375 px, uloží snímky a skončí chybou při chybě v konzoli, HTTP ≥ 400
+nebo vodorovném přetečení. Snímky porovnej s `docs/design/screens/`. Stavy, které v datech nejsou (končící záruka,
+chyba, čtení), ověř na **kopii** dat (`NAKUPY_DATA=<kopie> NAKUPY_PORT=8198 FOUNDRY_ENV_FILE=/dev/null`, bez
+`AZURE_FOUNDRY_*` = žádné placené volání), nikdy úpravou ostré databáze.
+Pozn.: bez barevného emoji fontu mohou být emoji na snímcích jako čtverečky.
+
+Prototyp a jeho snímky: `python3 docs/design/shots.py`.
+
+## 11. Změny designu
+
+Měň design jen tady: uprav `nakupy.css`, prototyp a tento dokument **ve stejném commitu**, obnov snímky
+a zapiš řádek níž. Nové barvy jen se zdůvodněním role a změřeným kontrastem.
+
+Při změně životního cyklu věci `vec.html`, `index.html`, `styleguide.html` a snímky
+přegenerované pomocí `docs/design/shots.py` patří do stejného
+commitu jako kód a CSS. Reklamační list do prototypu nepatří.
+
+| Datum | Změna |
+|---|---|
+| 2026-11-29 | Život věci: stavová razítka bez nových barev, šedé vyřazené karty, záložka Vyřazené, časová osa a formuláře bez JS, tisk reklamačního listu. UI a tisk ověřeny na kopii dat v 375 i 1440 px bez regrese rozložení; 10 snímků prototypu obnoveno (6 změněno). Pixelový baseline nebyl dostupný. Nasazeno 2026-11-29. |
+| 2026-11-29 | v1: koncept „Rodinný šuplík“, tokeny, 5 obrazovek, styleguide |
+| 2026-11-29 | v1.1: nasazeno do `app.py`. Zaškrtávátko „rodina“ před tlačítky šuplíku, `.detail-foto`, styl file inputu, `.segment a` (odkazy), barvy řádků `.log`, opravy přetečení na 375 px (`min-width:0`, razítko u polaroidu) |
+| 2026-11-29 | razítko „Už je v šuplíku“ (hořčicové `r-ceka`) pro duplicitní doklad, bez nové barvy |
+| 2026-11-29 | v1.2 bez přihlášení: v šuplíku „Kdo doklad nahrává?“ (`.segment`) místo „Ukázat věci i rodině“, filtr kdo nahrál, jméno v metě karty i na účtence, štítek „Rodina“ pryč, `.ja` jen u správce, ve spodní liště Správa místo Účtu, přihlášení = jen Správa, osoby ve Správě jako karty. CSS: `.segment` se zalamuje (`flex-wrap`, rádius `--r-l`), `.supl .segment` na střed |

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Přihlášení · Nákupy</title><link rel="icon" href="../favicon.svg"><link rel="stylesheet" href="../nakupy.css"></head>
+<body style="padding-bottom:0">
+<main>
+  <form class="cedulka" method="post" action="/prihlasit">
+    <div class="logo"><img src="../logo.svg" alt=""><span><b>Nákupy</b><small>rodinný šuplík</small></span></div>
+    <div class="zprava chyba">E-mail nebo heslo nesedí. Zkus to znovu.</div>
+    <div class="pole"><label for="e">E-mail</label><input id="e" type="email" name="email" autocomplete="username" required></div>
+    <div class="pole"><label for="h">Heslo</label><input id="h" type="password" name="pw" autocomplete="current-password" required>
+      <small>Přihlášení je jen pro správce. Věci a doklady najdeš i bez něj.</small></div>
+    <label class="zatrzitko"><input type="checkbox" name="zapamatovat" checked> Zůstat přihlášený na tomhle zařízení</label>
+    <button class="btn btn-hlavni" style="margin-top:12px">Otevřít Správu</button>
+  </form>
+</main>
+</body></html>

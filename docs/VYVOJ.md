@@ -1,0 +1,63 @@
+# Vývoj Nákupů
+
+```text
+prohlížeč ── HTTP / HTML ── app.py (Python stdlib, ThreadingHTTPServer)
+                              ├── SQLite + soubory: doklady a fotky
+                              └── vlákna na pozadí → Azure AI Foundry Responses API
+                                                     + webové hledání a stažení fotek
+```
+
+Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný Docker obraz používá Python 3.13. Vzhled je v [`docs/design/`](design/); aplikace servíruje CSS, fonty a ikony z této složky, prototyp je samostatné statické HTML.
+
+## Mapa `app.py`
+
+| Část | Kde začít |
+|---|---|
+| Data a přístup | `db()`, `init()`, `migrate_users()`; `hash_pw()`, `session_user()`, `set_admin()`, `client_ip()` |
+| Evidence a záruky | `known_file()`, `duplicate_of()`, `get_item()`, `get_invoice()`, `warranty_end()` |
+| Zpracování dokladů a fotek | `settings()`, `foundry()`, `call()`, `process()`, `fill_image()`; `bg()` spouští práci na pozadí |
+| HTML a provoz | `page()`, `index()`, `item_page()`, `invoice_page()`, `admin_page()`, `checks()`, `ops_page()` |
+| HTTP a start | `H.get()`, `H.post()`, `H.upload()` a `H.admin()`; `main()` obnoví rozpracované doklady a spustí server |
+| Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()` |
+
+## Testy
+
+```sh
+python3 app.py --selftest
+```
+
+Očekávej `selftest OK`. Testy pokrývají logiku záruky, přístup přes HTTP, konfiguraci Foundry, provoz a existující migraci účtů. Používají dočasné databáze a náhrady volání Foundry; nepotřebují klíč ani běžící instalaci.
+
+Pro UI použij `test/shots.py` se systémovým `python3`, se zpřístupněným modulem Playwright a Chromium v `/usr/bin/chromium`. Příklad s připravenou **testovací** instancí na portu 8198 a souborem s testovacím heslem mimo Git (první řádek, práva `0600`):
+
+```sh
+python3 test/shots.py /cesta/k/testovacimu-heslu spravce@example.com http://127.0.0.1:8198
+# Na nové instanci před založením správce, bez hesla:
+python3 test/shots.py --first-run http://127.0.0.1:8198
+```
+
+Volitelným posledním argumentem je složka pro snímky (jinak `/tmp`). Kontrolují se šířky 1440 a 375 px, stav HTTP, chyby konzole a JavaScriptu a vodorovné přetečení. Běžný režim nejprve projde veřejné stránky, pak se přihlásí do Správy a prověří i hlášení chyby z prohlížeče. Výchozí výběr očekává doklad č. 1 a věc č. 3 s reklamací; připrav je na testovací instanci nebo nastav `PAGES` a `ADMIN` jako seznamy `název=/cesta` oddělené mezerou.
+
+## Náhled na kopii dat
+
+Použij syntetická data nebo kopii pořízenou podle [návodu k záloze](PROVOZ.md#záloha-a-obnova), nikdy živou složku. Ke spuštění náhledu stačí `nakupy.db`, `faktury/` a `img/`; `foundry.env` ani `.env` nekopíruj. Spusť z kořene projektu se správnou cestou ke kopii:
+
+```sh
+env -u AZURE_FOUNDRY_ENDPOINT -u AZURE_FOUNDRY_KEY \
+  NAKUPY_DATA=/cesta/ke/kopii NAKUPY_PORT=8198 FOUNDRY_ENV_FILE=/dev/null \
+  python3 app.py
+```
+
+Použij volný port a důvěryhodné prostředí: server naslouchá na všech rozhraních. Náhled při startu může upravit kopii databáze a pokusí se znovu přečíst rozpracované doklady; bez konfigurace Foundry skončí jejich čtení chybou v kopii.
+
+## Pravidla pro změny
+
+- Zachovej jeden `app.py`, standardní knihovnu a SQLite. Nová funkce nepotřebuje novou vrstvu. Nákupy evidují věci s doklady a zárukami, ne osobní finance.
+- Zachovej přístup jen pro LAN/VPN a společný inventář; mazání a Správa patří přihlášenému správci.
+- U nové funkce přidej spustitelnou kontrolu do `--selftest` a loguj příčinu, krok a identifikátor; nikdy hesla ani klíče. Zachovej propojení chyb prohlížeče a serverového logu.
+- Navrhuj nejdřív pro mobil, používej lidskou češtinu a stávající komponenty v [DESIGN.md](design/DESIGN.md). U změny UI zkontroluj 375 i 1440 px a porovnej výsledek s prototypem.
+- Před každým pushem spusť tuto kontrolu sledovaných cest. Správný výsledek je žádný výstup (`grep` skončí s kódem 1). Do repozitáře nepatří ani reálné doklady či místní provozní dokumentace.
+
+  ```sh
+  git ls-files | grep -E '^(\.aidev|\.github|\.vscode|graphify-out|data)/|(^|/)\.env$|\.db$'
+  ```

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Věci · Nákupy</title><link rel="icon" href="../favicon.svg"><link rel="stylesheet" href="../nakupy.css"></head>
+<body>
+<header class="horni"><div class="horni-in">
+  <a class="logo" href="index.html"><img src="../logo.svg" alt=""><span><b>Nákupy</b><small>rodinný šuplík</small></span></a>
+  <nav aria-label="Hlavní"><a href="index.html" aria-current="page">Věci</a><a href="doklady.html">Doklady</a><a href="styleguide.html">Správa</a></nav>
+</div></header>
+
+<main>
+  <h1>Co jsme koupili</h1>
+  <p class="mute vyrazne">Všechno, co rodina koupila, na jednom místě. I s dokladem a zárukou.</p>
+
+  <div class="prehled" aria-label="Přehled">
+    <div><b>48</b><span>věcí v šuplíku</span></div>
+    <div><b>186 420 Kč</b><span>za ně celkem</span></div>
+    <a class="pozor" href="#vitrina">2 záruky končí do 2 měsíců</a>
+  </div>
+
+  <form class="supl" id="nahrat" method="post" action="/nahrat" enctype="multipart/form-data">
+    <div class="supl-papiry" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="supl-celo">
+      <h2>Vhoď doklad do šuplíku</h2>
+      <p>Faktura v PDF nebo fotka účtenky. Věci z ní vypíšu sám, dohledám k nim fotku a pohlídám záruku.</p>
+      <p id="osoba-nadpis"><b>Kdo doklad nahrává?</b></p>
+      <div class="segment" role="radiogroup" aria-labelledby="osoba-nadpis">
+        <label><input type="radio" name="osoba" value="1" required><span>Jana</span></label>
+        <label><input type="radio" name="osoba" value="2" checked><span>Petr</span></label>
+        <label><input type="radio" name="osoba" value="3"><span>Tomáš</span></label>
+      </div>
+      <div class="akce">
+        <label class="btn btn-hlavni">📄 Vybrat soubor<input class="vh" type="file" name="soubor" accept="application/pdf,image/jpeg,image/png,image/webp" multiple></label>
+        <label class="btn">📷 Vyfotit účtenku<input class="vh" type="file" name="soubor" accept="image/*" capture="environment"></label>
+      </div>
+    </div>
+  </form>
+
+  <div class="fronta" aria-live="polite">
+    <div class="tiskarna">
+      <div class="tiskarna-stroj" aria-hidden="true"></div>
+      <div><b>uctenka-lidl.jpg</b><p>Čtu doklad a hledám k věcem fotky. Obvykle 1–3 minuty, stránka se sama obnoví.</p></div>
+    </div>
+    <div class="tiskarna chyba">
+      <div class="tiskarna-stroj" aria-hidden="true"></div>
+      <div><b>scan-0012.pdf se nepodařilo přečíst</b><p>Doklad je rozmazaný nebo to není faktura. Zkus ho vyfotit znovu a ostřeji.</p></div>
+      <div class="akce"><button class="btn btn-mala">Zkusit znovu</button><a class="btn btn-tichy btn-mala" href="doklady.html">Detail</a></div>
+    </div>
+  </div>
+
+  <section class="sekce" id="vitrina">
+    <div class="sekce-hlava"><h2>Věci <span class="mute">(48)</span></h2></div>
+    <form class="filtr" role="search">
+      <label class="hledat"><span class="vh">Hledat</span><input name="q" placeholder="Hledej věc, značku nebo obchod…"></label>
+      <div class="segment" role="radiogroup" aria-label="Kdo nahrál">
+        <label><input type="radio" name="kdo" checked><span>Vše</span></label>
+        <label><input type="radio" name="kdo"><span>Jana</span></label>
+        <label><input type="radio" name="kdo"><span>Petr</span></label>
+      </div>
+    </form>
+    <nav class="zalozky" aria-label="Kategorie">
+      <a href="#" aria-current="true">Vše <b>48</b></a>
+      <a href="#" style="--kat:#DCE6EE">💻 Elektronika <b>12</b></a>
+      <a href="#" style="--kat:#DDEBE4">🧺 Spotřebiče <b>7</b></a>
+      <a href="#" style="--kat:#FBE6C2">🧸 Hračky a děti <b>9</b></a>
+      <a href="#" style="--kat:#E6E1D6">🔧 Nářadí <b>5</b></a>
+      <a href="#" style="--kat:#F2DFE4">👕 Oblečení <b>6</b></a>
+      <a href="#" style="--kat:#E1EDCF">🌱 Zahrada <b>4</b></a>
+      <a href="#" style="--kat:#E9E0F0">📚 Knihy <b>5</b></a>
+      <a href="#vyrazene">Vyřazené <b>1</b></a>
+    </nav>
+
+    <div class="vitrina">
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#DCE6EE"><span class="ikona" aria-hidden="true">💻</span>
+          <div class="razitko r-ceka" role="img" aria-label="V REKLAMACI"><b>V REKLAMACI</b></div></div>
+        <span class="visacka-cena">18 490 Kč</span>
+        <div class="visacka-telo"><h3>Notebook Lenovo IdeaPad Slim 5</h3>
+          <div class="visacka-meta">CZC.cz · 2. 1. 2025 · Petr</div>
+          <div class="zaruka z-konci" style="--zbyva:.05">Záruka končí za 34 dní<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#DDEBE4"><span class="ikona" aria-hidden="true">🧺</span></div>
+        <span class="visacka-cena">7 990 Kč</span>
+        <div class="visacka-telo"><h3>Robotický vysavač Roborock Q7</h3>
+          <div class="visacka-meta">Datart · včera · Petr</div>
+          <div class="stitky"><span class="stitek">Nové</span></div>
+          <div class="zaruka z-plati" style="--zbyva:1">Záruka ještě 2 roky<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#FBE6C2"><span class="ikona" aria-hidden="true">🧸</span></div>
+        <span class="visacka-cena">2 790 Kč</span>
+        <div class="visacka-telo"><h3>Koloběžka Micro Maxi Deluxe</h3>
+          <div class="visacka-meta">Sportisimo · 15. 9. 2026 · Jana</div>
+          <div class="zaruka z-plati" style="--zbyva:.88">Záruka ještě 1 rok a 9 měsíců<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#DDEBE4"><span class="ikona" aria-hidden="true">🧺</span></div>
+        <span class="visacka-cena">14 990 Kč</span>
+        <div class="visacka-telo"><h3>Pračka Bosch Serie 6 WGG244A0BY</h3>
+          <div class="visacka-meta">Alza.cz · 12. 3. 2025 · Petr</div>
+          <div class="zaruka z-plati" style="--zbyva:.14">Záruka ještě 3 měsíce<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#E6E1D6"><span class="ikona" aria-hidden="true">🔧</span></div>
+        <span class="visacka-cena">4 290 Kč</span>
+        <div class="visacka-telo"><h3>Aku vrtačka Makita DDF485</h3>
+          <div class="visacka-meta">Hornbach · 20. 10. 2024 · Tomáš</div>
+          <div class="zaruka z-plati" style="--zbyva:.3">Záruka ještě 11 měsíců<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#E1EDCF"><span class="ikona" aria-hidden="true">🌱</span></div>
+        <span class="visacka-cena">899 Kč</span>
+        <div class="visacka-telo"><h3>Zahradní hadice Gardena 20 m</h3>
+          <div class="visacka-meta">OBI · 4. 11. 2026 · Jana</div>
+          <div class="zaruka z-konci" style="--zbyva:.02">Záruka končí za 12 dní<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#F2DFE4"><span class="ikona" aria-hidden="true">👕</span></div>
+        <span class="visacka-cena">3 199 Kč</span>
+        <div class="visacka-telo"><h3>Zimní bunda Columbia Oak Harbor</h3>
+          <div class="visacka-meta">Zalando · 8. 11. 2023 · Petr</div>
+          <div class="zaruka z-po">Záruka skončila 8. 11. 2025<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+      <a class="visacka" href="vec.html">
+        <div class="visacka-foto" style="--kat:#E9E0F0"><span class="ikona" aria-hidden="true">📚</span></div>
+        <span class="visacka-cena">449 Kč</span>
+        <div class="visacka-telo"><h3>Kniha Sapiens: Stručné dějiny lidstva</h3>
+          <div class="visacka-meta">Knihy Dobrovský · 1. 6. 2026 · Jana</div>
+          <div class="zaruka z-nevim">Záruku jsem na dokladu nenašel<span class="zaruka-osa"><i></i></span></div></div>
+      </a>
+    </div>
+  </section>
+  <section class="sekce" id="vyrazene"><h2>Vyřazené · ukázka záložky</h2><div class="vitrina">
+    <a class="visacka vyrazena" href="vec.html">
+      <div class="visacka-foto"><span class="ikona" aria-hidden="true">🔧</span>
+        <div class="razitko z-po" role="img" aria-label="VYŘAZENO"><b>VYŘAZENO</b></div></div>
+      <div class="visacka-telo"><h3>Stará vrtačka</h3><div class="visacka-meta">Vyřazeno 29. 11. 2026</div></div>
+    </a>
+  </div></section>
+</main>
+
+<nav class="spodni" aria-label="Hlavní">
+  <a href="index.html" aria-current="page"><span>🏠</span>Věci</a>
+  <a href="doklady.html"><span>🧾</span>Doklady</a>
+  <a class="plus" href="#nahrat"><span>+</span>Nahrát</a>
+  <a href="#vitrina"><span>🔎</span>Hledat</a>
+  <a href="prihlaseni.html"><span>⚙️</span>Správa</a>
+</nav>
+</body></html>

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Styleguide · Nákupy</title><link rel="icon" href="../favicon.svg"><link rel="stylesheet" href="../nakupy.css">
+<style>/* jen pro tuhle stránku */
+.vzorky{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.vzorek{background:var(--bila);border-radius:var(--r);box-shadow:var(--stin);overflow:hidden;font-size:14px}
+.vzorek i{display:block;height:64px}.vzorek div{padding:8px 10px}.vzorek code{font:12px var(--f-mono);color:var(--mute)}
+.ukazka{display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin:12px 0 8px}
+</style></head>
+<body>
+<header class="horni"><div class="horni-in">
+  <a class="logo" href="index.html"><img src="../logo.svg" alt=""><span><b>Nákupy</b><small>rodinný šuplík</small></span></a>
+  <nav aria-label="Hlavní"><a href="index.html">Věci</a><a href="doklady.html">Doklady</a><a href="styleguide.html" aria-current="page">Správa</a></nav>
+  <a class="ja" href="#"><i>P</i><span>Petr</span></a>
+</div></header>
+<main>
+  <h1>Styleguide „Rodinný šuplík“</h1>
+  <p class="vyrazne mute">Živá ukázka všech komponent z <code>nakupy.css</code>. Pravidla a důvody jsou v <code>docs/design/DESIGN.md</code>.
+  Obrazovky: <a href="index.html">Věci</a> · <a href="vec.html">Detail věci</a> · <a href="doklady.html">Doklady</a> · <a href="prihlaseni.html">Přihlášení</a></p>
+
+  <section class="sekce"><h2>Barvy a jejich role</h2>
+  <div class="vzorky">
+    <div class="vzorek"><i style="background:var(--papir)"></i><div><b>Papír</b><br><code>--papir #F4EDE1</code><br>pozadí</div></div>
+    <div class="vzorek"><i style="background:var(--bila)"></i><div><b>Bílá</b><br><code>--bila #FFFCF6</code><br>karty, pole</div></div>
+    <div class="vzorek"><i style="background:var(--ink)"></i><div><b>Inkoust</b><br><code>--ink #1D2733</code><br>text, cenovka</div></div>
+    <div class="vzorek"><i style="background:var(--rajce)"></i><div><b>Rajče</b><br><code>--rajce #C2421F</code><br>hlavní akce</div></div>
+    <div class="vzorek"><i style="background:var(--petrolej)"></i><div><b>Petrolej</b><br><code>--petrolej #1C5A61</code><br>šuplík, odkazy</div></div>
+    <div class="vzorek"><i style="background:var(--salvej)"></i><div><b>Šalvěj</b><br><code>--salvej #2F6E48</code><br>záruka platí</div></div>
+    <div class="vzorek"><i style="background:var(--horcice)"></i><div><b>Hořčice</b><br><code>--horcice #E0A526</code><br>končí / čeká</div></div>
+    <div class="vzorek"><i style="background:var(--svestka)"></i><div><b>Švestka</b><br><code>--svestka #6A4787</code><br>kolečko správce v liště</div></div>
+    <div class="vzorek"><i style="background:var(--cihla)"></i><div><b>Cihla</b><br><code>--cihla #9B2C20</code><br>chyba, mazání</div></div>
+    <div class="vzorek"><i style="background:var(--vybledle)"></i><div><b>Vybledlá</b><br><code>--vybledle #6B655B</code><br>po záruce</div></div>
+  </div></section>
+
+  <section class="sekce"><h2>Písmo</h2>
+    <h1 style="margin:0">Fraunces · nadpisy a ceny</h1>
+    <p class="vyrazne">Atkinson Hyperlegible Next · text a ovládání. Navržené pro čitelnost: rozliší Il1 a 0O i se slabším zrakem.</p>
+    <p class="mono">JetBrains Mono · účtenky, čísla dokladů, log</p>
+  </section>
+
+  <section class="sekce"><h2>Tlačítka</h2>
+    <div class="ukazka"><button class="btn btn-hlavni">Nahrát doklad</button><button class="btn">Obyčejné</button>
+      <button class="btn btn-tichy">Tiché (odkaz)</button><button class="btn btn-nebezpecne">Smazat</button><button class="btn btn-mala">Malé</button></div>
+    <p class="mute">Na stránce je nejvýš jedno rajčatové tlačítko. Všechna tlačítka mají aspoň 48 px na výšku a při stisku „klesnou“.</p>
+  </section>
+
+  <section class="sekce"><h2>Formulář</h2>
+    <div class="karta" style="max-width:560px">
+      <div class="pole"><label for="a">Název věci</label><input id="a" placeholder="např. Pračka Bosch"><small>Nápověda pod polem, normální větou.</small></div>
+      <label class="zatrzitko"><input type="checkbox" checked> Přepočítat konec záruky podle data nákupu</label>
+      <div class="ukazka"><div class="segment" role="radiogroup" aria-label="Ukázka"><label><input type="radio" name="s" checked><span>Vše</span></label><label><input type="radio" name="s"><span>Jana</span></label><label><input type="radio" name="s"><span>Petr</span></label></div></div>
+      <label class="hledat"><span class="vh">Hledat</span><input placeholder="Hledej věc, značku nebo obchod…"></label>
+    </div>
+  </section>
+
+  <section class="sekce"><h2>Záruka: 4 stavy</h2>
+    <div class="vitrina" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
+      <div class="karta"><div class="zaruka z-plati" style="--zbyva:.7">Záruka ještě 1 rok a 5 měsíců<span class="zaruka-osa"><i></i></span></div></div>
+      <div class="karta"><div class="zaruka z-konci" style="--zbyva:.05">Záruka končí za 34 dní<span class="zaruka-osa"><i></i></span></div></div>
+      <div class="karta"><div class="zaruka z-po">Záruka skončila 8. 11. 2025<span class="zaruka-osa"><i></i></span></div></div>
+      <div class="karta"><div class="zaruka z-nevim">Záruku jsem na dokladu nenašel<span class="zaruka-osa"><i></i></span></div></div>
+    </div>
+    <div class="ukazka" style="gap:40px;padding:20px 10px">
+      <div class="razitko z-plati"><small>Záruka do</small><b>15. 9. 2028</b><span>ještě 21 měsíců</span></div>
+      <div class="razitko z-konci"><small>Záruka do</small><b>2. 1. 2027</b><span>ještě 34 dní</span></div>
+      <div class="razitko z-po"><small>Záruka</small><b>skončila</b><span>8. 11. 2025</span></div>
+      <div class="razitko z-nevim"><small>Záruka</small><b>neznámá</b><span>doplň ručně</span></div>
+    </div>
+  </section>
+
+  <section class="sekce"><h2>Život věci: razítka</h2><div class="ukazka">
+    <div class="razitko r-ceka" role="img" aria-label="V REKLAMACI"><b>V REKLAMACI</b></div>
+    <div class="razitko r-chyba" role="img" aria-label="ROZBITÉ"><b>ROZBITÉ</b></div>
+    <div class="razitko z-po" role="img" aria-label="PRODÁNO"><b>PRODÁNO</b></div>
+    <div class="razitko z-po" role="img" aria-label="VYŘAZENO"><b>VYŘAZENO</b></div>
+  </div><p class="mute">Vyřízená reklamace a opravená věc znovu ukazují razítko záruky.</p></section>
+
+  <section class="sekce"><h2>Štítky a zprávy</h2>
+    <div class="stitky"><span class="stitek">Nové</span><span class="stitek kat" style="--kat:#DCE6EE">💻 Elektronika</span><span class="stitek kat" style="--kat:#FBE6C2">🧸 Hračky a děti</span></div>
+    <div class="sekce" style="margin-top:16px;max-width:640px">
+      <div class="zprava">Uloženo.</div>
+      <div class="zprava info">Záruka brzy končí. Reklamuj nejpozději 2. 1. 2027.</div>
+      <div class="zprava chyba">Soubor není PDF ani fotka. Nahraj fakturu v PDF nebo fotku účtenky.</div>
+    </div>
+  </section>
+
+  <section class="sekce"><h2>Tiskárna (doklad se čte)</h2>
+    <div class="fronta"><div class="tiskarna"><div class="tiskarna-stroj" aria-hidden="true"></div><div><b>faktura-alza.pdf</b><p>Čtu doklad… obvykle 1–3 minuty.</p></div></div></div>
+  </section>
+
+  <section class="sekce"><h2>Prázdný šuplík</h2>
+    <div class="karta prazdno">
+      <svg viewBox="0 0 140 90" aria-hidden="true"><rect x="10" y="30" width="120" height="54" rx="12" fill="#1C5A61"/><rect x="18" y="38" width="104" height="38" rx="7" fill="none" stroke="#FFFCF6" stroke-opacity=".25" stroke-width="2"/><rect x="52" y="50" width="36" height="10" rx="5" fill="#E0A526"/><path d="M40 30c6-14 20-22 30-22s24 8 30 22" fill="none" stroke="#DCCFB8" stroke-width="3" stroke-dasharray="4 6" stroke-linecap="round"/></svg>
+      <b>Šuplík je zatím prázdný</b>Vhoď do něj první fakturu nebo účtenku a věci se tu objeví samy.
+      <div class="akce" style="justify-content:center;margin-top:16px"><a class="btn btn-hlavni" href="index.html#nahrat">+ Nahrát první doklad</a></div>
+    </div>
+  </section>
+</main>
+</body></html>

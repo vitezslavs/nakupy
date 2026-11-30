@@ -1,0 +1,14 @@
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+data/
+*.bak*
+.git/
+.aidev/
+.github/
+.vscode/
+graphify-out/
+test/
+__pycache__/

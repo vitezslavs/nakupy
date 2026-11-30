@@ -1,0 +1,26 @@
+# Nákupy · plán vývoje
+
+Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku rychleji nebo spolehlivěji?
+
+## Hotovo
+
+- Společný inventář pro LAN/VPN bez přihlášení; mazání a správa jen pro přihlášeného správce.
+- Čtení faktur a účtenek přes Azure AI Foundry, uchování originálu, rozpoznání duplicit a dohledání fotek.
+- Hledání, kategorie, filtr podle nahrávajícího a přehled záruk končících do 60 dní.
+- Historie věcí, vyřazený inventář a tisk reklamačního listu.
+- Spuštění v Dockeru, založení správce a nastavení Foundry v prohlížeči, kontrola zdraví a provozní logy.
+
+## Co přijde
+
+- Číslované verze, ověřené migrace, limit nákladů na čtení a následně automatické aktualizace s možností návratu.
+- Jednodušší obnova hesla správce z kontejneru. Do té doby je k dispozici [stávající příkaz](PROVOZ.md#obnova-hesla-správce).
+- Připomínání končících záruk i bez otevření aplikace.
+- Ruční přidání věci bez dokladu (např. dar nebo starší nákup); doklad půjde připojit později.
+- Pohodlnější příjem dokladů: přeposlání faktury e-mailem, více fotek jako jeden doklad a podpora HEIC. Dnes lze pro vícestránkový doklad použít PDF.
+- Export soupisu věcí a dokladů například pro pojišťovnu.
+
+## Vědomě ne
+
+- Veřejná služba na internetu, oddělené soukromé inventáře ani přihlášení přes externí poskytovatele.
+- Samostatná mobilní aplikace; stačí web přizpůsobený telefonu.
+- Rozpočty, grafy výdajů, bankovní napojení, sledování slev a cen nebo automatické mazání dokladů.
