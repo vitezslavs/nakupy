@@ -9,10 +9,10 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 - Hledání, kategorie, filtr podle nahrávajícího a přehled záruk končících do 60 dní.
 - Historie věcí, vyřazený inventář a tisk reklamačního listu.
 - Spuštění v Dockeru, založení správce a nastavení Foundry v prohlížeči, kontrola zdraví a provozní logy.
+- ✅ Nasazeno ve verzi 1.3.0: číslované verze, migrace s ověřenou zálohou a denní strop čtení.
 
 ## Co přijde
 
-- Číslované verze, migrace s ověřenou zálohou a denní strop čtení (1.3.0).
 - Automatické aktualizace s možností návratu k funkčnímu kódu.
 - Jednodušší obnova hesla správce z kontejneru. Do té doby je k dispozici [stávající příkaz](PROVOZ.md#obnova-hesla-správce).
 - Připomínání končících záruk i bez otevření aplikace.
