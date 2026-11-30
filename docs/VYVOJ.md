@@ -13,12 +13,12 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 
 | Část | Kde začít |
 |---|---|
-| Data a přístup | `db()`, `init()`, `migrate_users()`; `hash_pw()`, `session_user()`, `set_admin()`, `client_ip()` |
+| Data a přístup | `db()`, `init()`, `migrate()`, `migrate_users()`; `hash_pw()`, `session_user()`, `set_admin()`, `client_ip()` |
 | Evidence a záruky | `known_file()`, `duplicate_of()`, `get_item()`, `get_invoice()`, `warranty_end()` |
 | Zpracování dokladů a fotek | `settings()`, `foundry()`, `call()`, `process()`, `fill_image()`; `bg()` spouští práci na pozadí |
 | HTML a provoz | `page()`, `index()`, `item_page()`, `invoice_page()`, `admin_page()`, `checks()`, `ops_page()` |
 | HTTP a start | `H.get()`, `H.post()`, `H.upload()` a `H.admin()`; `main()` obnoví rozpracované doklady a spustí server |
-| Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()` |
+| Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()`, `selftest_schema()`, `selftest_llm_limits()` |
 
 ## Testy
 
@@ -26,7 +26,7 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 python3 app.py --selftest
 ```
 
-Očekávej `selftest OK`. Testy pokrývají logiku záruky, přístup přes HTTP, konfiguraci Foundry, provoz a existující migraci účtů. Používají dočasné databáze a náhrady volání Foundry; nepotřebují klíč ani běžící instalaci.
+Očekávej `selftest OK`. Testy pokrývají logiku záruky, přístup přes HTTP, konfiguraci Foundry, provoz, migrace, zálohy a omezení čtení i fotek. Používají dočasné databáze, místní HTTP a náhrady volání Foundry; nepotřebují klíč ani běžící instalaci.
 
 Pro UI použij `test/shots.py` se systémovým `python3`, se zpřístupněným modulem Playwright a Chromium v `/usr/bin/chromium`. Příklad s připravenou **testovací** instancí na portu 8198 a souborem s testovacím heslem mimo Git (první řádek, práva `0600`):
 
@@ -49,6 +49,12 @@ env -u AZURE_FOUNDRY_ENDPOINT -u AZURE_FOUNDRY_KEY \
 ```
 
 Použij volný port a důvěryhodné prostředí: server naslouchá na všech rozhraních. Náhled při startu může upravit kopii databáze a pokusí se znovu přečíst rozpracované doklady; bez konfigurace Foundry skončí jejich čtení chybou v kopii.
+
+## Migrace a vydání
+
+- Do `MIGRATIONS` přidej trojici `(další číslo, popis, jeden SQL příkaz)`. Pouze přidávej tabulky, indexy nebo sloupce s výchozí hodnotou; nemaž ani nepřejmenovávej objekty a neměň význam sloupců. `PRAGMA user_version` označuje fyzické schéma, ne verzi aplikace.
+- Čekající kroky běží po ověřené záloze v jedné transakci `begin immediate`, každý přes `execute`. Nepoužívej `executescript`, který může otevřenou transakci potvrdit. Na odstavené instalaci lze před aktivací kódu použít `NAKUPY_DATA=/cesta/k/datum python3 app.py --migrate`, bez spuštění webu nebo čtení dokladů.
+- Vydání je anotovaný tag a GitHub release s jediným archivem z `git archive`. Postup od změny `VERSION` po ověření názvu a digestu přílohy je v [README](../README.md#vydání-verze).
 
 ## Pravidla pro změny
 

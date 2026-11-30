@@ -36,6 +36,34 @@ Kontejner zapisuje do `./data` jako uživatel s UID 1000. Pro první spuštění
 
 **Pouze pro důvěryhodnou LAN nebo VPN. Nevystavuj aplikaci veřejnému internetu.** Doklady i věci jsou společné: kdokoli s přístupem k webu je může bez přihlášení prohlížet, přidávat a upravovat. Mazání a Správa (osoby, kategorie, nastavení a logy) vyžadují přihlášení správce e-mailem a heslem. Volba osoby u dokladu není přihlášení ani omezení přístupu.
 
+## Vydání verze
+
+1. Zvyš `VERSION` v `app.py`, doplň [`CHANGELOG.md`](CHANGELOG.md) a změny commitni.
+2. Vytvoř anotovaný tag `git tag -a vX.Y.Z -m "Nákupy X.Y.Z"` a odešli ho přes `git push origin vX.Y.Z`.
+3. Vytvoř jedinou přílohu přímo z tagu:
+
+   ```sh
+   git archive --format=tar.gz --prefix=nakupy-X.Y.Z/ -o nakupy-X.Y.Z.tar.gz vX.Y.Z
+   ```
+
+4. Vytvoř GitHub release s přílohou a výtahem z changelogu v souboru `poznamky.md`:
+
+   ```sh
+   gh release create vX.Y.Z nakupy-X.Y.Z.tar.gz --title X.Y.Z --notes-file poznamky.md
+   ```
+
+5. Ověř tag, název archivu a jeho digest (`sha256:…`):
+
+   ```sh
+   gh api repos/vitezslavs/nakupy/releases/latest --jq '.tag_name, .assets[0].name, .assets[0].digest'
+   ```
+
+Samotný push tagu GitHub release nevytvoří.
+
+## Ruční obnova po migraci
+
+Zastav aplikaci a odlož současnou databázi včetně jejích případných souborů `-wal` a `-shm`. Ověřenou zálohu ze složky `zalohy/` zkopíruj do datové složky jako `nakupy.db`; u obnovené databáze nesmí zůstat staré `nakupy.db-wal` ani `nakupy.db-shm`. Zkontroluj práva, spusť aplikaci a ověř `/health` a dostupnost dokladů. Obnova vrací databázi do stavu zálohy; pozdější změny se do ní nepřenesou. Podrobnosti viz [Provoz](docs/PROVOZ.md#záloha-a-obnova).
+
 ## Další informace
 
 - [Provoz](docs/PROVOZ.md) – proměnné prostředí, zálohy, logy a řešení potíží.

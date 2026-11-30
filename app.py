@@ -4,6 +4,7 @@
   python3 app.py                         web na :8098 (NAKUPY_PORT)
   python3 app.py --admin EMAIL "Jméno"   založí / obnoví správce (heslo se zeptá)
   python3 app.py --selftest
+  python3 app.py --migrate                 připraví schéma bez spuštění webu
 Přístup (v1.2): věci a doklady jsou společné a bez přihlášení (jen LAN + VPN); při nahrání se vybere osoba.
 Přihlašuje se jen správce: Správa (osoby, kategorie, provoz) a mazání.
 Data: $NAKUPY_DATA (výchozí ./data): nakupy.db, faktury/, img/, app.log.
@@ -21,11 +22,14 @@ import http.cookies
 import json
 import logging
 import logging.handlers
+import math
 import os
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
+import ssl
 import stat
 import sys
 import tempfile
@@ -39,7 +43,9 @@ from collections import deque
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
+VERSION = "1.3.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
 PORT = int(os.environ.get("NAKUPY_PORT", "8098"))
@@ -49,7 +55,8 @@ MODEL_IMG = "gpt-6-luna"  # druhé, levné dohledání fotky
 PRICE = {"gpt-6.1-sol": (2.0, 0.10, 10.0), "gpt-6.2-sol": (2.0, 0.10, 10.0),
          "gpt-6-luna": (0.10, 0.01, 0.50)}  # USD / 1M in, cached, out
 SEARCH_USD = 0.01  # odhad, Azure cenu web_search nepublikuje
-UA = "Nakupy/1.0 (soukroma rodinna evidence nakupu)"  # poctivě, žádné vydávání se za prohlížeč
+MAX_ATTEMPTS = 3
+UA = f"Nakupy/{VERSION} (soukroma rodinna evidence nakupu)"  # poctivě, žádné vydávání se za prohlížeč
 MAX_FILE = 20_000_000
 SESSION_DAYS = 1        # bez „zůstat přihlášen“: cookie do zavření prohlížeče, na serveru max 1 den
 REMEMBER_DAYS = 365     # trvalé přihlášení
@@ -81,6 +88,12 @@ def now():
     return dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def parse_version(v):
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
+        raise ValueError("verze musí být ve tvaru X.Y.Z")
+    return tuple(int(x) for x in v.split("."))
+
+
 STARTED = dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 # ---------- DB ----------
@@ -102,10 +115,16 @@ EVENT_STAMPS = {"reklamace": ("r-ceka", "V REKLAMACI"), "rozbite": ("r-chyba", "
                 "prodane": ("z-po", "PRODÁNO"), "vyrazene": ("z-po", "VYŘAZENO")}
 
 
+# Jen přidávat: sloupec s defaultem, tabulku nebo index. Nikdy drop, rename ani změna významu.
+MIGRATIONS = [(1, "počet pokusů čtení dokladu", "alter table invoices add column attempts integer not null default 0")]
+
+
 def init():
     for sub in ("faktury", "img"):
         os.makedirs(os.path.join(DATA, sub), exist_ok=True)
     with db() as c:
+        if c.execute("pragma user_version").fetchone()[0] > MIGRATIONS[-1][0]:
+            return migrate()  # novější DB nemění ani historický základ
         c.executescript(f"""
         pragma journal_mode=wal;
         create table if not exists users{USERS};
@@ -143,6 +162,7 @@ def init():
             if os.path.isfile(p):
                 c.execute("update invoices set sha256=? where id=?", (hashlib.sha256(open(p, "rb").read()).hexdigest(), iid))
     migrate_users()
+    migrate()
 
 
 def migrate_users():
@@ -168,6 +188,61 @@ def migrate_users():
         log.warning("migrace users: e-mail a heslo jen pro správce, %s", pl(n, "osoba", "osoby", "osob"))
     finally:
         c.close()  # při chybě uprostřed se neuzavřená transakce zahodí
+
+def migration_backup(c, version):
+    folder = Path(DATA, "zalohy")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = folder / f"nakupy-pred-schema{version}-{stamp}.db"
+    # Existující ověřenou zálohu nepřepsat ani při novém pokusu v téže sekundě.
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    try:
+        with contextlib.closing(sqlite3.connect(path)) as copy:
+            c.backup(copy)
+            result = [r[0] for r in copy.execute("pragma integrity_check")]
+        log.info("záloha migrace: %s, %d B, integrity_check: %s", path, path.stat().st_size, result)
+        if result != ["ok"]:
+            raise RuntimeError(f"záloha neprošla kontrolou integrity: {path}")
+    except Exception:
+        path.unlink()
+        raise
+    backups = [(m[1], p) for p in folder.iterdir()
+               if p.is_file() and (m := re.fullmatch(r"nakupy-pred-schema[0-9]+-([0-9]{8}-[0-9]{6})\.db", p.name))]
+    for _, old in sorted(backups, reverse=True)[5:]:
+        old.unlink()
+
+
+def migrate():
+    with contextlib.closing(db()) as c:
+        version = c.execute("pragma user_version").fetchone()[0]
+        known = MIGRATIONS[-1][0]
+        if version > known:
+            log.warning("migrace: schéma %d je novější než známé %d, ponechávám beze změny", version, known)
+            return
+        pending = [m for m in MIGRATIONS if m[0] > version]
+        if not pending:
+            return
+        start = time.monotonic()
+        log.info("migrace: start schéma %d → %d", version, known)
+        number, description, _ = pending[0]
+        step = "záloha"
+        try:
+            if c.execute("select exists(select 1 from users) or exists(select 1 from invoices)").fetchone()[0]:
+                migration_backup(c, version)
+            step = "transakce"
+            c.execute("begin immediate")
+            for number, description, sql in pending:
+                log.info("migrace %d: %s", number, description)
+                c.execute(sql)
+                c.execute(f"pragma user_version={number}")
+            c.commit()
+        except Exception as exc:
+            c.rollback()
+            log.error("migrace %d (%s), krok %s: rollback po %.3f s, %s: %s",
+                      number, description, step, time.monotonic() - start, type(exc).__name__, exc)
+            raise
+        log.info("migrace: schéma %d, hotovo za %.3f s", known, time.monotonic() - start)
 
 # ---------- osoby a správci (osoby zakládá správce; přihlašuje se jen správce, e-mailem) ----------
 
@@ -341,7 +416,7 @@ def foundry(method, path, body=None, *, config=None, verify=False):
     redirect = urllib.request.HTTPRedirectHandler()
     redirect.redirect_request = lambda *a, **k: None  # neposílat klíč na jinou adresu
     opener = urllib.request.build_opener(redirect)
-    attempts = 1 if verify else 5  # ~25 % TLS spojení s Foundry občas selže, proto opakujeme
+    attempts = 1 if verify else 5
     for attempt in range(attempts):
         try:
             with opener.open(req, timeout=30 if verify else 120) as r:
@@ -351,7 +426,7 @@ def foundry(method, path, body=None, *, config=None, verify=False):
             if isinstance(exc, urllib.error.HTTPError):
                 with exc:
                     details = ["-", "-"]
-                    if attempt == attempts - 1 or (code < 500 and code != 429):
+                    if attempt == attempts - 1 or (code != 429 and (method == "POST" or code < 500)):
                         try:
                             data = json.loads(exc.read(4096))
                             err = data.get("error") if isinstance(data, dict) else None
@@ -365,8 +440,12 @@ def foundry(method, path, body=None, *, config=None, verify=False):
                         if verify:
                             raise RuntimeError(code, *details) from None
                         raise RuntimeError(f"Foundry HTTP {code}: {' / '.join(details)}") from None
-            elif attempt == attempts - 1:
-                raise RuntimeError("Foundry se nepodařilo kontaktovat.") from None
+            else:
+                # opakujeme jen nenavázané spojení (TLS handshake), POST se tedy neodeslal
+                not_sent = isinstance(exc, urllib.error.URLError) and isinstance(
+                    exc.reason, (ssl.SSLError, ConnectionRefusedError, socket.gaierror))
+                if attempt == attempts - 1 or (method == "POST" and not not_sent):
+                    raise RuntimeError("Foundry se nepodařilo kontaktovat.") from None
             time.sleep(20 * (attempt + 1))
 
 
@@ -404,22 +483,36 @@ PROMPT = """Jsi asistent rodinné evidence koupených věcí v České republice
    U potravin a drogerie nehledej, name opiš z dokladu srozumitelně a ostatní nech null.
 Do textových polí nepiš citace, odkazy ani poznámky o hledání. Když doklad není faktura ani účtenka, vrať prázdné items."""
 
-LLM_LOCK = threading.Lock()  # jedno volání najednou (TPM limit); fronta = čekající vlákna
+LLM_LOCK = threading.Lock()  # kontrola stropu, volání a zápis ceny musí proběhnout společně
 
 
-def call(content, searches, fmt, name, model=None):
-    model = model or settings()[0]["NAKUPY_MODEL"]
-    with LLM_LOCK:
-        for attempt in range(4):
-            try:
-                return _call(content, searches, fmt, name, model)
-            except RuntimeError as exc:
-                if "rate_limit_exceeded" not in str(exc) or attempt == 3:
-                    raise
-                time.sleep(90)
+def daily_limit():
+    try:
+        limit = float(os.environ.get("NAKUPY_DAILY_USD", "5"))
+        if not math.isfinite(limit) or limit < 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError("NAKUPY_DAILY_USD musí být nezáporné konečné číslo") from None
+    return limit
 
 
-def _call(content, searches, fmt, name, model):
+def daily_spend(c):
+    today = dt.date.today()
+    return round(c.execute("select coalesce(sum(usd),0) from invoices where uploaded>=? and uploaded<?",
+                           (today.isoformat(), (today + dt.timedelta(days=1)).isoformat())).fetchone()[0], 9)
+
+
+def limit_hit(c, iid, attempts, step):
+    spent, limit = daily_spend(c), daily_limit()
+    if spent >= limit:
+        log.warning("LLM %s: denní strop, doklad %s, pokus %s, součet $%.3f, limit $%g",
+                    step, iid, attempts, spent, limit)
+        return f"Dnešní limit čtení ({limit:g} USD) je vyčerpaný"
+    return None
+
+
+def call(content, searches, fmt, name, model, iid):
+    """Volat pod LLM_LOCK po kontrole stropu; účtovat i známou cenu nepoužitelné odpovědi."""
     body = {"model": model, "input": [{"role": "user", "content": content}], "background": True,
             "tools": [{"type": "web_search"}], "max_tool_calls": searches, "reasoning": {"effort": "low"},
             "text": {"format": {"type": "json_schema", "name": name, "strict": True, "schema": fmt}}}
@@ -436,6 +529,8 @@ def _call(content, searches, fmt, name, model):
     p_in, p_c, p_out = PRICE.get(model, (0, 0, 0))
     usd = ((u.get("input_tokens", 0) - cached) * p_in + cached * p_c + u.get("output_tokens", 0) * p_out) / 1e6 \
         + SEARCH_USD * sum(o.get("type") == "web_search_call" for o in r.get("output", []))
+    with db() as c:
+        c.execute("update invoices set usd=coalesce(usd,0)+? where id=?", (usd, iid))
     if r.get("status") != "completed":
         raise RuntimeError(f"{r.get('status')}: {r.get('error') or r.get('incomplete_details')}")
     text = "".join(c.get("text", "") for o in r.get("output", []) if o.get("type") == "message"
@@ -462,15 +557,31 @@ def process(iid):
     """Faktura → položky v DB + obrázky. Chyba se uloží k faktuře (lze zopakovat) a zaloguje."""
     step = "načtení"
     try:
-        with db() as c:
-            inv = c.execute("select * from invoices where id=?", (iid,)).fetchone()
-            cats = {r["name"]: r["id"] for r in c.execute("select * from categories order by id")}
-        step = "LLM"
-        content = [{"type": "input_text", "text": PROMPT + "\nKategorie: " + ", ".join(cats)},
-                   file_part(os.path.join(DATA, "faktury", inv["file"]), inv["mime"], inv["orig_name"])]
-        t0 = time.time()
-        model = settings()[0]["NAKUPY_MODEL"]
-        res, usd = call(content, 12, schema(list(cats)), "doklad", model)
+        with LLM_LOCK:
+            with db() as c:
+                inv = c.execute("update invoices set attempts=attempts+1 where id=? and state='pending' returning *",
+                                (iid,)).fetchone()
+                if inv is None:  # odstraněný doklad nebo už zpracovaný v jiném vlákně
+                    return
+                attempts = inv["attempts"]
+                if attempts > MAX_ATTEMPTS:
+                    log.warning("LLM: doklad %s, pokus %d, maximum %d, denní součet $%.3f, limit $%g",
+                                iid, attempts, MAX_ATTEMPTS, daily_spend(c), daily_limit())
+                    error = "Doklad se nepodařilo přečíst ani na 3 pokusy. Zkus Přečíst znovu."
+                elif limit := limit_hit(c, iid, attempts, "čtení"):
+                    error = f"{limit}, zkus to zítra přes Přečíst znovu."
+                else:
+                    error = None
+                if error:
+                    c.execute("update invoices set state='error', error=? where id=?", (error, iid))
+                    return
+                cats = {r["name"]: r["id"] for r in c.execute("select * from categories order by id")}
+            step = "LLM"
+            content = [{"type": "input_text", "text": PROMPT + "\nKategorie: " + ", ".join(cats)},
+                       file_part(os.path.join(DATA, "faktury", inv["file"]), inv["mime"], inv["orig_name"])]
+            t0 = time.time()
+            model = settings()[0]["NAKUPY_MODEL"]
+            res, usd = call(content, 12, schema(list(cats)), "doklad", model, iid)
         log.info("faktura %s: LLM %.0f s, $%.3f, %d položek", iid, time.time() - t0, usd, len(res["items"]))
         if not res["items"]:
             raise ValueError("Na dokladu jsem nenašel žádné zboží (je to faktura nebo účtenka?)")
@@ -482,9 +593,9 @@ def process(iid):
                 rm("img", old)  # opakované zpracování: staré položky i fotky pryč
             c.execute("delete from items where invoice_id=?", (iid,))
             c.execute("""update invoices set state='ok', error=null, merchant=?, merchant_ico=?, number=?,
-                purchase_date=?, currency=?, total_vat=?, total_novat=?, model=?, usd=coalesce(usd,0)+? where id=?""",
+                purchase_date=?, currency=?, total_vat=?, total_novat=?, model=? where id=?""",
                       (res["merchant"], res["merchant_ico"], res["number"], date, (res["currency"] or "CZK")[:3],
-                       res["total_vat"], res["total_novat"], model, usd, iid))
+                       res["total_vat"], res["total_novat"], model, iid))
             for it in res["items"]:
                 novat = it["price_novat"]
                 if novat is None and it["price_vat"] is not None and it["vat_rate"] is not None:
@@ -634,6 +745,9 @@ def search_image(item_id, failed):
     """Druhý pokus: cílené hledání fotky levným modelem, s vynecháním hostitelů, kteří odmítli."""
     with db() as c:
         i = c.execute("select name, manufacturer, model, invoice_id from items where id=?", (item_id,)).fetchone()
+    if i is None:
+        return None
+    iid = i["invoice_id"]
     what = " ".join(filter(None, (i["name"], i["manufacturer"], i["model"])))
     prompt = f"""Najdi fotku tohoto produktu: {what}
 Vrať 4–6 kandidátů. image_url = PŘÍMÝ odkaz na soubor obrázku (jpg/png/webp), který je opravdu na webu vidět,
@@ -641,10 +755,21 @@ page_url = stránka s detailem produktu, kde ta fotka je. Musí to být fotka p�
 Hledej na různých webech: Wikimedia Commons, menší české a slovenské eshopy, distributoři, recenzní weby.
 Tyto weby stahování blokují, nepoužívej je: {", ".join(sorted(failed)) or "–"}, alza.cz, heureka.cz, apple.com."""
     config = settings()[0]
+    step = f"fotka věci {item_id}"
     for model in dict.fromkeys((config["NAKUPY_MODEL_IMG"], config["NAKUPY_MODEL"])):  # levný model, pak silnější
-        res, usd = call([{"type": "input_text", "text": prompt}], 6, IMG_SCHEMA, "fotka", model)
-        with db() as c:
-            c.execute("update invoices set usd=coalesce(usd,0)+? where id=?", (usd, i["invoice_id"]))
+        with LLM_LOCK:
+            with db() as c:
+                inv = c.execute("select attempts from invoices where id=?", (iid,)).fetchone()
+                if inv is None:
+                    return None
+                attempts = inv["attempts"]
+                if attempts > MAX_ATTEMPTS:
+                    log.warning("LLM %s: doklad %s, pokus %d, maximum %d, denní součet $%.3f, limit $%g",
+                                step, iid, attempts, MAX_ATTEMPTS, daily_spend(c), daily_limit())
+                    return None
+                if limit_hit(c, iid, attempts, step):
+                    return None
+            res, usd = call([{"type": "input_text", "text": prompt}], 6, IMG_SCHEMA, "fotka", model, iid)
         cands = [(url_or_none(x["image_url"]), url_or_none(x["page_url"])) for x in res["candidates"]]
         log.info("obrázek %s: hledání %s $%.3f, %d kandidátů", item_id, model, usd, len(cands))
         if (name := save_image(item_id, [a for a, _ in cands], [b for _, b in cands], failed)):
@@ -1347,6 +1472,7 @@ def ops_page(user, query):
     text = text.strip()[:300]
     with db() as c:
         states = dict(c.execute("select state, count(*) from invoices group by state").fetchall())
+        spent = daily_spend(c)
         cost = c.execute("select coalesce(sum(usd),0), coalesce(sum(case when uploaded>=? then usd end),0) from invoices",
                          (dt.date.today().strftime("%Y-%m-01"),)).fetchone()
         errs = c.execute("select v.id, v.orig_name, v.error, u.name from invoices v join users u on u.id=v.user_id "
@@ -1374,7 +1500,9 @@ def ops_page(user, query):
     ni = ", ".join(f'<a href="/vec/{r["id"]}">{E(r["name"])}</a>' for r in noimg)
     body = f"""<p><a href="/admin">← Zpět na správu</a></p><h1>Provoz</h1>
 <section class="karta"><h2>Kontrola po nasazení</h2>
-<ul>{''.join(f'<li>{("✓" if ok else "✗")} {E(label)}</li>' for _, ok, label in results)}</ul>
+<ul><li>Verze: {VERSION}</li>
+{''.join(f'<li>{("✓" if ok else "✗")} {E(label)}</li>' for _, ok, label in results)}
+<li>LLM dnes: ${spent:.2f} z ${daily_limit():g}</li></ul>
 <p class="mute">Běží od: {cz_date(STARTED)} {STARTED[11:19]}</p></section>
 <div class="prehled"><div><b>{states.get('ok', 0)}</b><span>dokladů přečteno</span></div>
 <div><b>{states.get('pending', 0)}</b><span>se právě čte</span></div>
@@ -1558,7 +1686,7 @@ class H(BaseHTTPRequestHandler):
             results, pending = checks()
             flags = {key: ok for key, ok, _ in results}
             status = "fail" if not (flags["db"] and flags["dirs"]) else "ok" if all(flags.values()) else "warn"
-            body = json.dumps({"status": status, "checks": flags, "pending": pending, "since": STARTED})
+            body = json.dumps({"status": status, "checks": flags, "pending": pending, "since": STARTED, "version": VERSION})
             return self.send(503 if status == "fail" else 200, body.encode(), "application/json", cache="no-store")
         m = re.fullmatch(r"/static/((?:fonts/)?[\w-]+\.(css|svg|woff2))", u.path)  # [\w-] = bez teček a lomítek, žádné ../
         if m:
@@ -1852,8 +1980,9 @@ class H(BaseHTTPRequestHandler):
                         c.execute("update items set user_id=? where invoice_id=?", (pid, oid))
                         log.info("faktura %s: kdo nahrál %s → %s, %s", oid, v["user_id"], pid, self.who())
                 elif action == "znovu":
-                    if v["state"] != "pending":
-                        c.execute("update invoices set state='pending', error=null where id=?", (oid,))
+                    if c.execute("update invoices set state='pending', error=null, attempts=0 "
+                                 "where id=? and state<>'pending'", (oid,)).rowcount:
+                        c.commit()  # worker musí vidět reset dřív, než si zapíše první pokus
                         bg(process, oid)
                         loc = "/"
                 elif action == "smazat":
@@ -1940,9 +2069,15 @@ class H(BaseHTTPRequestHandler):
                         raise RuntimeError("neplatná odpověď")
                     for current in dict.fromkeys((model, image_model)):
                         step = "model"
-                        result = foundry("POST", "/responses",
-                                         {"model": current, "input": "Odpověz jen OK.", "max_output_tokens": 16,
-                                          "reasoning": {"effort": "low"}}, config=candidate, verify=True)
+                        with LLM_LOCK:
+                            with db() as c:
+                                blocked = limit_hit(c, "-", "-", "ověření modelu")
+                            if blocked:
+                                msg = f"{blocked}, zkus ověření zítra."
+                                break
+                            result = foundry("POST", "/responses",
+                                             {"model": current, "input": "Odpověz jen OK.", "max_output_tokens": 16,
+                                              "reasoning": {"effort": "low"}}, config=candidate, verify=True)
                         if not isinstance(result, dict) or result.get("error") or result.get("status") not in ("completed", "incomplete"):
                             raise RuntimeError("neplatná odpověď")
                 except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
@@ -2051,6 +2186,17 @@ def selftest():
         assert client_ip("192.0.2.1", None) == "192.0.2.1"
         assert client_ip("192.0.2.99", "198.51.100.7") == "192.0.2.99"
     init()
+    with db() as c:
+        assert c.execute("pragma user_version").fetchone()[0] == len(MIGRATIONS)
+        assert "attempts" in [r[1] for r in c.execute("pragma table_info(invoices)")]
+    assert not Path(DATA, "zalohy").exists()
+    assert parse_version("1.10.0") > parse_version("1.9.9")
+    for bad in ("v1.3.0", "1.3", "1.3.0\n", "1.3.0-rc", "1.３.0", None):
+        try:
+            parse_version(bad)
+            raise AssertionError(f"neplatná verze {bad!r}")
+        except ValueError:
+            pass
     assert add_months(dt.date(2026, 1, 31), 1) == dt.date(2026, 2, 28)
     assert add_months(dt.date(2024, 2, 29), 24) == dt.date(2026, 2, 28)
     assert warranty_end("2026-11-14", 24) == "2028-11-14" and warranty_end(None, 24) is None
@@ -2125,6 +2271,8 @@ def selftest():
         c.execute("update users set active=0 where id=?", (a,))
         assert session_user(c, t) is None
     selftest_migration()
+    selftest_schema()
+    selftest_llm_limits()
     print("selftest OK")
 
 
@@ -2355,6 +2503,12 @@ def selftest_http(person, item, inv):
                     assert s == 303 and h["Location"] == "/prihlasit" and not build.called
                     s, _, _ = req(route, config, cookie=ck, origin="http://zly.example")
                     assert s == 403 and not build.called
+                    network.side_effect = [io.BytesIO(b'{"data":[]}')]
+                    with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "0"}):
+                        s, _, body = req(route, config, cookie=ck)
+                    assert s == 200 and "Dnešní limit čtení (0 USD)" in body and not saved.exists()
+                    assert network.call_count == 1 and network.call_args.args[0].method == "GET"
+                    network.reset_mock()
 
                     network.side_effect = urllib.error.URLError("síť: " + key)
                     s, h, body = req(route, config, cookie=ck)
@@ -2452,7 +2606,7 @@ def selftest_ops(req, base, cookie, uid):
         s, h, body = req("/health")
         assert s == http and h.get_content_type() == "application/json"
         flags = dict.fromkeys(("db", "dirs", "foundry", "disk"), True) | (checks or {})
-        assert json.loads(body) == {"status": status, "checks": flags, "pending": pending, "since": STARTED}
+        assert json.loads(body) == {"status": status, "checks": flags, "pending": pending, "since": STARTED, "version": VERSION}
 
     # Falešné Foundry z předchozího testu; disk a čas jsou deterministické, žádná vnější síť.
     clock = [1000]
@@ -2544,6 +2698,7 @@ def selftest_ops(req, base, cookie, uid):
     s, _, body = req(url, cookie=cookie)
     assert s == 200 and hist in body and f"[{report_id}] prohlížeč: f3-test &lt;detail&gt;" in body
     assert "Běží od:" in body and body.count("prohlížeč:") == 1
+    assert f"Verze: {VERSION}" in body and "LLM dnes: $0.00 z $5" in body
     s, _, body = req(url + f"&od={dt.date.today().isoformat()}", cookie=cookie)
     assert s == 200 and hist not in body and body.count("prohlížeč:") == 1
     assert "selftest bg" not in req(f"{ops}?jen=chyby&text={failure}", cookie=cookie)[2]
@@ -2553,6 +2708,20 @@ def selftest_ops(req, base, cookie, uid):
     assert s == 200 and h.get_content_type() == "text/plain" and h["Cache-Control"] == "no-store"
     assert h["Content-Disposition"] == 'attachment; filename="app.log"' and body == log_path.read_text(encoding="utf-8")
     assert "Traceback (most recent call last):" in body and "RuntimeError: selftest 500" in body
+
+    with db() as c:
+        iid = c.execute("update invoices set state='error', attempts=4, error='test' returning id").fetchone()[0]
+
+    def retry(fn, oid):
+        assert fn is process and oid == iid
+        with db() as c:
+            assert tuple(c.execute("select state, attempts, error from invoices where id=?", (iid,)).fetchone()) == \
+                ("pending", 0, None)
+
+    with patch.object(sys.modules[__name__], "bg", side_effect=retry) as worker:
+        assert req(f"/faktura/{iid}/znovu", {})[0] == 303
+        req(f"/faktura/{iid}/znovu", {})  # už čeká, nesmí se spustit druhý worker
+    worker.assert_called_once()
 
 
 def selftest_migration():
@@ -2589,13 +2758,173 @@ def selftest_migration():
             pass
 
 
+def selftest_schema():
+    from unittest.mock import patch
+
+    module = sys.modules[__name__]
+    with tempfile.TemporaryDirectory() as tmp, patch.object(module, "DATA", tmp):
+        with patch.object(module, "migrate") as deferred:
+            init()  # pouze základ schématu 0
+        deferred.assert_called_once_with()
+        with contextlib.closing(db()) as c, c:
+            c.execute("insert into users(id,name) values(1,'Test')")
+            c.execute("insert into invoices(user_id,file,mime,uploaded,usd) values(1,'f','x',?,0.42)", (now(),))
+            c.execute("insert into items(id,invoice_id,user_id,name,created) values(1,1,1,'Věc',?)", (now(),))
+        tables = ("users", "sessions", "categories", "invoices", "items", "events")
+        with contextlib.closing(db()) as c:
+            before = {table: c.execute(f"select * from {table} order by rowid").fetchall() for table in tables}
+            columns = ", ".join(r[1] for r in c.execute("pragma table_info(invoices)"))
+        with patch.object(module, "migration_backup", side_effect=OSError("test zálohy")), patch.object(log, "error") as error:
+            try:
+                migrate()
+                raise AssertionError("bez zálohy se nesmí migrovat")
+            except OSError:
+                pass
+        error.assert_called_once()
+        with db() as c:
+            assert c.execute("pragma user_version").fetchone()[0] == 0
+            assert [r[1] for r in c.execute("pragma table_info(invoices)")] == columns.split(", ")
+
+        folder = Path(tmp, "zalohy")
+        folder.mkdir()
+        olds = [folder / f"nakupy-pred-schema{9-i}-20000101-00000{i}.db" for i in range(6)]
+        for old in olds:
+            old.touch()
+        other = folder / "rucni.db"
+        other.touch()
+        migrate()
+        backup, = folder.glob("nakupy-pred-schema0-*.db")
+        assert set(folder.iterdir()) == {*olds[2:], backup, other}
+        with contextlib.closing(sqlite3.connect(backup)) as copy:
+            assert copy.execute("pragma integrity_check").fetchall() == [("ok",)]
+            assert copy.execute("pragma user_version").fetchone()[0] == 0
+            for table, rows in before.items():
+                assert copy.execute(f"select * from {table} order by rowid").fetchall() == list(map(tuple, rows))
+        with db() as c:
+            assert c.execute("pragma user_version").fetchone()[0] == 1
+            assert c.execute("select attempts from invoices").fetchone()[0] == 0
+            for table, rows in before.items():
+                assert c.execute(f"select {columns if table == 'invoices' else '*'} from {table} order by rowid").fetchall() == rows
+            assert not c.execute("pragma foreign_key_check").fetchall()
+        with patch.object(module, "migration_backup") as no_backup:
+            init()  # opakovaný start
+        no_backup.assert_not_called()
+
+        invalid = MIGRATIONS + [(2, "vratný krok", "create table test_rollback(id integer)"),
+                                (3, "vadný krok", "neplatné SQL")]
+        with patch.object(module, "MIGRATIONS", invalid), patch.object(log, "error") as error:
+            try:
+                migrate()
+                raise AssertionError("vadná migrace měla selhat")
+            except sqlite3.OperationalError:
+                pass
+        error.assert_called_once()
+        assert error.call_args.args[1:4] == (3, "vadný krok", "transakce")
+        with db() as c:
+            assert c.execute("pragma user_version").fetchone()[0] == 1
+            assert not c.execute("select 1 from sqlite_schema where name='test_rollback'").fetchone()
+            c.execute("create table future(id integer)")
+            c.execute("pragma user_version=9")
+        with patch.object(log, "warning") as warn, patch.object(module, "migration_backup") as no_backup:
+            init()
+        warn.assert_called_once()
+        no_backup.assert_not_called()
+        with db() as c:
+            assert c.execute("pragma user_version").fetchone()[0] == 9
+            c.execute("select * from future")
+
+
+def selftest_llm_limits():
+    import io
+    from unittest.mock import patch
+
+    endpoint = "https://foundry.example.invalid"
+    config = {"AZURE_FOUNDRY_ENDPOINT": endpoint, "AZURE_FOUNDRY_KEY": "fake"}
+    with patch("urllib.request.build_opener") as build, patch("time.sleep") as sleep:
+        network = build.return_value.open
+        for error, retry in (
+            (urllib.error.URLError(ssl.SSLError("handshake")), True),
+            (urllib.error.URLError(ConnectionRefusedError()), True),
+            (urllib.error.URLError(socket.gaierror()), True),
+            (urllib.error.URLError(ConnectionResetError()), False),
+            (urllib.error.HTTPError(endpoint, 429, "", {}, io.BytesIO(b"{}")), True),
+            (urllib.error.HTTPError(endpoint, 503, "", {}, io.BytesIO(b"{}")), False),
+        ):
+            network.reset_mock()
+            sleep.reset_mock()
+            network.side_effect = [error, io.BytesIO(b'{"ok":true}')]
+            if retry:
+                assert foundry("POST", "/responses", {"input": "test"}, config=config) == {"ok": True}
+                assert network.call_count == 2, repr(error)
+                sleep.assert_called_once_with(20)
+            else:
+                try:
+                    foundry("POST", "/responses", {"input": "test"}, config=config)
+                    raise AssertionError(f"POST se nesmí opakovat: {error!r}")
+                except RuntimeError:
+                    network.assert_called_once()
+                    sleep.assert_not_called()
+
+    module = sys.modules[__name__]
+    with tempfile.TemporaryDirectory() as tmp, patch.object(module, "DATA", tmp), \
+            patch.object(module, "ENV_FILE", ""), patch.dict(os.environ, {}, clear=True):
+        init()
+        with db() as c:
+            c.execute("insert into users(id,name) values(1,'Test')")
+            c.execute("insert into invoices(id,user_id,file,mime,uploaded,attempts) values(1,1,'f','x',?,3)", (now(),))
+            c.execute("insert into invoices(id,user_id,file,mime,uploaded,usd) values(2,1,'old','x','2000-01-01',99)")
+            c.execute("insert into items(id,invoice_id,user_id,name,created) values(1,1,1,'Věc',?)", (now(),))
+            assert daily_spend(c) == 0
+        with patch.object(module, "call", side_effect=AssertionError("placené volání")) as paid, \
+                patch.object(log, "warning") as warn:
+            process(1)
+            process(999)
+            with db() as c:
+                v = get_invoice(c, 1)
+                assert v["attempts"] == 4 and v["state"] == "error" and "ani na 3 pokusy" in v["error"]
+                assert daily_spend(c) == 0 < daily_limit()
+            assert search_image(1, set()) is None
+            paid.assert_not_called()
+            msg, *args = warn.call_args.args
+            assert msg % tuple(args) == "LLM fotka věci 1: doklad 1, pokus 4, maximum 3, denní součet $0.000, limit $5"
+            with db() as c:
+                c.execute("update invoices set state='pending', attempts=0, usd=5 where id=1")
+            process(1)
+            assert search_image(1, set()) is None
+            with db() as c:
+                v = get_invoice(c, 1)
+                assert v["state"] == "error" and v["attempts"] == 1 and "limit čtení (5 USD)" in v["error"]
+                c.execute("update invoices set attempts=3, usd=4.875 where id=1")
+            paid.assert_not_called()
+            assert warn.call_count == 4
+            assert "fotka" in str(warn.call_args)
+
+        # Třetí pokus fotku povolí; cena prvního modelu zaplní limit a zastaví druhý.
+        response = {"status": "completed", "usage": {"output_tokens": 250_000},
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": '{"candidates":[]}'}]}]}
+        with patch.object(module, "foundry", return_value=response) as paid:
+            assert search_image(1, set()) is None
+        paid.assert_called_once()
+        with db() as c:
+            assert daily_spend(c) == daily_limit() == 5
+
+        with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "nan"}):
+            try:
+                daily_limit()
+                raise AssertionError("neplatný limit nesmí povolit placené volání")
+            except ValueError:
+                pass
+
+
 def main():
+    daily_limit()  # neplatná konfigurace nesmí spustit čtení ani web
     with db() as c:
+        version = c.execute("pragma user_version").fetchone()[0]
         stuck = [r[0] for r in c.execute("select id from invoices where state='pending'")]
+    log.info("start verze %s, schéma %d, :%s, data %s, model %s", VERSION, version, PORT, DATA, settings()[0]["NAKUPY_MODEL"])
     for iid in stuck:  # restart uprostřed zpracování → pokračuj
         log.info("faktura %s: navazuji po restartu", iid)
         bg(process, iid)
-    log.info("start :%s, data %s, model %s", PORT, DATA, settings()[0]["NAKUPY_MODEL"])
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
 
 
@@ -2610,6 +2939,8 @@ if __name__ == "__main__":
         handler.addFilter(request_id)
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, handlers=handlers)  # před init(): migrace se loguje
     init()
+    if "--migrate" in sys.argv:
+        sys.exit()
     if "--admin" in sys.argv:
         _, _, email, name = sys.argv[:4]
         pw = os.environ.get("NAKUPY_ADMIN_PASSWORD") or getpass.getpass("Heslo správce (min. 8 znaků): ")

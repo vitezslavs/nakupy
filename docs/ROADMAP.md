@@ -12,7 +12,8 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 
 ## Co přijde
 
-- Číslované verze, ověřené migrace, limit nákladů na čtení a následně automatické aktualizace s možností návratu.
+- Číslované verze, migrace s ověřenou zálohou a denní strop čtení (1.3.0).
+- Automatické aktualizace s možností návratu k funkčnímu kódu.
 - Jednodušší obnova hesla správce z kontejneru. Do té doby je k dispozici [stávající příkaz](PROVOZ.md#obnova-hesla-správce).
 - Připomínání končících záruk i bez otevření aplikace.
 - Ruční přidání věci bez dokladu (např. dar nebo starší nákup); doklad půjde připojit později.
