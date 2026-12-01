@@ -1,5 +1,9 @@
 # Změny v Nákupích
 
+## Nevydáno
+
+- Dokumentace přechodu do provozu: přenos a kontrola dat, síťové nastavení, hlídání, záloha a návrat.
+
 ## 1.4.1 – 2026-12-01
 
 - `--admin EMAIL` obnoví heslo existujícího aktivního správce, odhlásí všechny jeho relace a zapíše výsledek do logu bez hesla.

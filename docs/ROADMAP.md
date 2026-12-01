@@ -11,6 +11,7 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 - Spuštění v Dockeru, založení správce a nastavení Foundry v prohlížeči, kontrola zdraví a provozní logy.
 - ✅ Nasazeno ve verzi 1.3.0: číslované verze, migrace s ověřenou zálohou a denní strop čtení.
 - Verze 1.4.1: [obnova hesla správce z terminálu](PROVOZ.md#obnova-hesla-správce) včetně odhlášení jeho relací.
+- F6: [návod k přechodu do provozu](PROVOZ.md#přechod-do-provozu) včetně přenosu dat, hlídání a návratu.
 
 ## Co přijde
 

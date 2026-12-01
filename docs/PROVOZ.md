@@ -2,6 +2,89 @@
 
 Instalace a první spuštění jsou v [README](../README.md). Aplikaci zpřístupni jen v důvěryhodné LAN nebo VPN: kdokoli s přístupem k webu vidí doklady a může je upravovat. Při čtení se doklady odesílají do Azure AI Foundry.
 
+## Přechod do provozu
+
+### Příprava
+
+Stáhni archiv vybraného [vydání](https://github.com/vitezslavs/nakupy/releases). Spočítej jeho SHA-256 (`sha256sum nakupy-X.Y.Z.tar.gz`, dosaď stažený název) a porovnej s digestem stejné přílohy podle [README → Vydání verze](../README.md#vydání-verze). Archiv rozbal až po shodě.
+
+V kořeni rozbalené instalace přidej do `.env` tento řádek; nahraď ukázkovou adresu LAN adresou hostitele a případně zvol jiný volný port:
+
+```dotenv
+NAKUPY_HOST_PORT=192.0.2.10:8098
+```
+
+Port zpřístupni jen zamýšleným klientům nebo proxy. Po startu ověř na hostiteli pomocí `ss -ltn 'sport = :8098'` (dosaď vlastní port), že naslouchá jen zvolená LAN adresa, ne všechna rozhraní ani localhost. První start po sestavení obrazu může trvat desítky sekund.
+
+### Čistá instance nebo přenos dat
+
+**Čistá instance:** Připrav `./data` podle [Rychlého startu](../README.md#rychlý-start-v-dockeru), spusť `docker compose up -d --build` a na zvolené LAN adrese ihned dokonči **První spuštění**. Do té doby může správce založit kdokoli s přístupem k webu.
+
+**Přenos:** Podle [Zálohy a obnovy](#záloha-a-obnova) nech doběhnout rozpracované doklady a zastav zápisy: zdrojovou službu odstav a znovu ji nespouštěj. Na cíli použij stejnou nebo novější verzi aplikace. Následující příkazy spouštěj v Bash z kořene příslušné instalace. Na zdroji vytvoř v soukromém adresáři zálohu jen přenášených dat:
+
+```bash
+zaloha=$(mktemp -d)
+(
+  set -e
+  sudo sqlite3 -readonly ./data/nakupy.db ".backup $zaloha/nakupy.db"
+  sudo chown "$(id -u):$(id -g)" "$zaloha/nakupy.db"
+  test "$(sqlite3 -readonly "$zaloha/nakupy.db" 'PRAGMA integrity_check;')" = ok
+  (umask 077; sudo tar -C ./data -cf - faktury img > "$zaloha/soubory.tar")
+)
+```
+
+Po úspěchu nastav `strana=zdroj` a spusť následující blok. Na cíli tentýž blok spusť po rozbalení dat, s `strana=cil` a `zaloha` nastavenou na soukromý adresář s přenesenou zálohou.
+
+```bash
+(
+  set -eo pipefail
+  umask 077
+  cd ./data
+  {
+    for tabulka in users sessions categories invoices items events; do
+      sudo sqlite3 -readonly nakupy.db "SELECT '$tabulka', count(*) FROM $tabulka;"
+    done
+    sudo find faktury img -type f -print0 | LC_ALL=C sort -z | sudo xargs -0 -r sha256sum
+  } > "$zaloha/$strana.txt"
+)
+```
+
+Bezpečným kanálem přenes `nakupy.db`, `soubory.tar` a `zdroj.txt` do soukromého adresáře na cíli. Ze zdroje nečti ani nekopíruj `foundry.env`, `.env` ani klíč Foundry; cíl si nastaví vlastní klíč podle [Rychlého startu](../README.md#rychlý-start-v-dockeru). S vypnutou cílovou službou nastav `zaloha` na **absolutní cestu** k přenesené záloze a obnov data; pokud `./data` už existuje, nejdřív ji odlož pod volný název.
+
+```bash
+(
+  set -e
+  sudo mkdir -m 0700 ./data
+  sudo install -m 0600 "$zaloha/nakupy.db" ./data/nakupy.db
+  sudo tar -C ./data -xf "$zaloha/soubory.tar"
+  sudo chown -R 1000 ./data
+)
+```
+
+Spusť blok s počty a SHA-256 s `strana=cil` ještě před prvním startem. `diff -u "$zaloha/zdroj.txt" "$zaloha/cil.txt"` musí skončit bez rozdílů. Až pak spusť `docker compose up -d --build` a po ověření webu, dokladů a fotek přesměruj provoz na cíl.
+
+### Přístup přes proxy
+
+Pokud provoz vede přes HTTPS proxy, nastav ji podle [Reverzní proxy](#reverzní-proxy), včetně ověření IP klienta při přístupu z jiné sítě Compose.
+
+### Hlídání
+
+Na hostiteli nebo z monitoru, který dosáhne na zvolený port, použij například:
+
+```sh
+curl -fsS --max-time 5 http://192.0.2.10:8098/health | grep -q '"status": "ok"'
+```
+
+Nula znamená `ok`; nenula znamená nedostupnost, `fail` nebo i `warn`, přestože `warn` má HTTP 200. Bez klíče Foundry je `warn` očekávaný. Upozornění nastav až po několika po sobě jdoucích neúspěších a příčinu rozliš podle [Zdraví a logů](#zdraví-a-logy).
+
+### Pravidelná záloha
+
+Zapoj novou instanci do pravidelného zálohování a ověř zálohu zkušební obnovou mimo běžící instalaci podle [Zálohy a obnovy](#záloha-a-obnova).
+
+### Návrat
+
+Zastav zápisy a odstav novou instanci. Pokud mezitím nepřijala nové doklady ani jiné změny dat, spusť původní instanci a přepni proxy zpět. Jinak odlož původní datovou složku a přenes aktuální data stejným postupem opačným směrem, včetně porovnání počtů a SHA-256. Proxy přepni zpět až po ověření obnovené instance.
+
 ## Konfigurace
 
 | Proměnná | Výchozí hodnota | Význam |
@@ -27,7 +110,35 @@ Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](.
 
 Pro HTTPS použij reverzní proxy uvnitř LAN/VPN. Zachovej původní `Host` a nastav `X-Forwarded-Proto` podle spojení klienta; při hodnotě `https` aplikace přidá přihlašovací cookie příznak `Secure`. Proxy musí přepsat `X-Forwarded-For` hodnotou skutečné IP klienta, nikoli slepě předat klientovu hlavičku.
 
-`NAKUPY_PROXY` nastav na IP, ze které přichází TCP spojení **z pohledu aplikace** (např. `192.168.1.10`; v Dockeru se může lišit od adresy proxy na hostiteli). Jen od tohoto protějšku se bere první adresa z `X-Forwarded-For`, mimo jiné pro limit přihlášení. Bez proxy nech hodnotu prázdnou. Omez přímý přístup k portu aplikace tak, aby proxy nešlo obejít.
+`NAKUPY_PROXY` nastav na IP, ze které přichází TCP spojení **z pohledu aplikace**. Jen od tohoto protějšku se bere první adresa z `X-Forwarded-For`, mimo jiné pro limit přihlášení. Bez proxy nech hodnotu prázdnou. Omez přímý přístup k portu aplikace tak, aby proxy nešlo obejít.
+
+Proxy v jiné síti Compose, která na stejném hostiteli volá jeho publikovaný LAN port, vidí aplikace jako **bránu své vlastní sítě Compose**, ne jako IP kontejneru proxy. Při opětovném vytvoření sítě se výchozí adresa může změnit. Do místního `.env` nastav `NAKUPY_DOCKER_SUBNET` na správcem zvolenou pevnou privátní podsíť v zápisu CIDR, která nekoliduje s LAN, VPN ani dalšími sítěmi Dockeru; `NAKUPY_DOCKER_GATEWAY` nastav na vybranou adresu brány v ní. Soubor `compose.proxy.yml`:
+
+```yaml
+services:
+  nakupy:
+    environment:
+      NAKUPY_PROXY: "${NAKUPY_DOCKER_GATEWAY:?nastav adresu brány}"
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${NAKUPY_DOCKER_SUBNET:?nastav podsíť}"
+          gateway: "${NAKUPY_DOCKER_GATEWAY:?nastav adresu brány}"
+```
+
+Přidej override při prvním startu: `docker compose -f docker-compose.yml -f compose.proxy.yml up -d --build`. Pokud už síť existuje s jinými parametry, nejdřív odstav tento projekt pomocí `down` (bez mazání dat). Se stejnou dvojicí `-f` pak projekt i spravuj. Proxy směruj na LAN adresu hostitele a publikovaný port, ne na localhost ani na interní port kontejneru. K tomuto portu nepouštěj nedůvěryhodné kontejnery: za bránou by mohly vystupovat jako proxy.
+
+Na izolované instalaci ověř samotnou cestu z jiného kontejneru v síti proxy: spusť v něm následující příkaz (s `curl` a po dosazení skutečné LAN adresy a portu do první řádky). Simuluje požadavek s hlavičkou, kterou v provozu nastavuje proxy.
+
+```sh
+url=http://192.0.2.10:8098
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  -H "Origin: $url" -H 'X-Forwarded-For: 203.0.113.7' \
+  --data 'email=test@example.com&pw=neplatne' "$url/prihlasit"
+```
+
+Očekávej HTTP 401. Na hostiteli ukáže `docker compose -f docker-compose.yml -f compose.proxy.yml logs --tail=20 nakupy` u neúspěšného přihlášení IP `203.0.113.7`; bez override a s prázdným `NAKUPY_PROXY` uvidíš místo ní adresu brány.
 
 ## Záloha a obnova
 
