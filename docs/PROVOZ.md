@@ -7,6 +7,8 @@ Instalace a první spuštění jsou v [README](../README.md). Aplikaci zpřístu
 | Proměnná | Výchozí hodnota | Význam |
 |---|---|---|
 | `NAKUPY_DATA` | `data/` vedle `app.py`; v kontejneru `/data` | Složka s databází, doklady, fotkami a logy. |
+| `NAKUPY_CODE` | nenastaveno; v obrazu `/data/code` | Updater v Dockeru; složka s instalovaným kódem a výsledkem aktualizace. |
+| `NAKUPY_UPDATE_API` | `https://api.github.com` | Náhrada zdroje **jen pro testy**. V provozu nenastavuj; jiná hodnota je ve Správě → Provoz označená ✗. |
 | `NAKUPY_PORT` | `8098` | Port procesu. V dodaném kontejneru jej neměň: mapování i kontrola zdraví očekávají `8098`. |
 | `NAKUPY_HOST_PORT` | `8098` | Port na hostiteli pro Docker Compose; při kolizi jej změň v `.env`. |
 | `NAKUPY_PROXY` | prázdné | Žádná důvěryhodná proxy, IP z TCP spojení. Jinak jedna IP proxy, viz níže. |
@@ -80,16 +82,30 @@ docker compose exec -e NAKUPY_ADMIN_PASSWORD= nakupy \
 
 Při běhu bez Dockeru použij stejnou datovou složku jako služba: `NAKUPY_DATA=/cesta/k/datum NAKUPY_ADMIN_PASSWORD= python3 app.py --admin spravce@example.com "Správce"`. Příkaz změní heslo a skončí bez spuštění webu. Ověř nové přihlášení; příkaz existující relace neodhlašuje.
 
-## Ruční aktualizace
+## Aktualizace
 
-Nech doběhnout čtení dokladů, pořiď zálohu a z kořene klonu spusť:
+V Dockeru od verze 1.4.0 otevři **Správa → Aktualizace → Zkontrolovat**. Novější publikované vydání ukáže poznámky a tlačítko **Aktualizovat na X**. Nech doběhnout rozpracované doklady, pořiď zálohu a aktualizaci potvrď. Aplikace ověří SHA-256 archivu, otestuje kandidáta, provede případné migrace a spustí nový kód bez výměny kontejneru. Stránka se během aktualizace sama obnovuje. Výsledek najdeš ve Správě, kroky v logu a běžící verzi v `/health`. Na pozadí se nové verze samy nehledají.
+
+**Vrátit verzi Y** přepne pouze kód; databáze zůstane v novějším aditivním schématu. Aplikace drží aktuální a až dvě předchozí verze. Když web nejde otevřít, zastav službu, dosaď za `<Y>` skutečnou verzi z `code/releases/` a přepni odkaz ručně:
+
+```sh
+docker compose stop nakupy
+docker compose run --rm --entrypoint sh nakupy -c 'ln -sfn releases/<Y> /data/code/current.tmp && mv -T /data/code/current.tmp /data/code/current'
+docker compose up -d
+```
+
+Ověř `/health` a log. Při startu má přednost novější verze z obrazu, pokud projde stejným testem a migrací. Chceš-li ručně obnovit verzi **nižší než verze v obrazu**, použij pro start i odpovídající starší obraz s podporou updateru. Databáze se automaticky nevrací; při potřebě obnovy postupuj podle [návodu k záloze](#záloha-před-migrací-schématu).
+
+### Kdy znovu sestavit obraz
+
+Přechod z 1.3.0 na 1.4.0 vyžaduje **jednorázové nové sestavení**. Archiv později mění jen kód na svazku; změny `Dockerfile`, příkazu startu nebo Pythonu v obrazu vždy vyžadují nové sestavení. Nech doběhnout čtení dokladů, pořiď zálohu a z kořene klonu spusť:
 
 ```sh
 git pull --ff-only
 docker compose up -d --build
 ```
 
-Ověř `/health`, úvodní stránku a log. Při běžném startu aplikace znovu spustí zpracování dokladů ve stavu `pending`; s nastaveným Foundry to může znamenat další placené volání. Automatické aktualizace zatím nejsou k dispozici.
+Ověř `/health`, úvodní stránku a log. Při běžném startu aplikace znovu spustí zpracování rozpracovaných dokladů; s nastaveným Foundry to může znamenat další placené volání. Bez Dockeru je aktualizace ruční přes Git a následný restart služby.
 
 ## Řešení potíží
 

@@ -18,6 +18,7 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 | Zpracování dokladů a fotek | `settings()`, `foundry()`, `call()`, `process()`, `fill_image()`; `bg()` spouští práci na pozadí |
 | HTML a provoz | `page()`, `index()`, `item_page()`, `invoice_page()`, `admin_page()`, `checks()`, `ops_page()` |
 | HTTP a start | `H.get()`, `H.post()`, `H.upload()` a `H.admin()`; `main()` obnoví rozpracované doklady a spustí server |
+| Updater v Dockeru | `boot_update()`, `activate()`, `update_worker()`, `H.update_action()` |
 | Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()`, `selftest_schema()`, `selftest_llm_limits()` |
 
 ## Testy
@@ -27,6 +28,8 @@ python3 app.py --selftest
 ```
 
 Očekávej `selftest OK`. Testy pokrývají logiku záruky, přístup přes HTTP, konfiguraci Foundry, provoz, migrace, zálohy a omezení čtení i fotek. Používají dočasné databáze, místní HTTP a náhrady volání Foundry; nepotřebují klíč ani běžící instalaci.
+
+`selftest_updater()` používá dočasnou složku pro kód, podvrženou síť a subprocess.
 
 Pro UI použij `test/shots.py` se systémovým `python3`, se zpřístupněným modulem Playwright a Chromium v `/usr/bin/chromium`. Příklad s připravenou **testovací** instancí na portu 8198 a souborem s testovacím heslem mimo Git (první řádek, práva `0600`):
 
@@ -55,6 +58,14 @@ Použij volný port a důvěryhodné prostředí: server naslouchá na všech ro
 - Do `MIGRATIONS` přidej trojici `(další číslo, popis, jeden SQL příkaz)`. Pouze přidávej tabulky, indexy nebo sloupce s výchozí hodnotou; nemaž ani nepřejmenovávej objekty a neměň význam sloupců. `PRAGMA user_version` označuje fyzické schéma, ne verzi aplikace.
 - Čekající kroky běží po ověřené záloze v jedné transakci `begin immediate`, každý přes `execute`. Nepoužívej `executescript`, který může otevřenou transakci potvrdit. Na odstavené instalaci lze před aktivací kódu použít `NAKUPY_DATA=/cesta/k/datum python3 app.py --migrate`, bez spuštění webu nebo čtení dokladů.
 - Vydání je anotovaný tag a GitHub release s jediným archivem z `git archive`. Postup od změny `VERSION` po ověření názvu a digestu přílohy je v [README](../README.md#vydání-verze).
+
+## Updater v Dockeru
+
+`/app` obsahuje původní strom z obrazu. `NAKUPY_CODE=/data/code` na svazku obsahuje `releases/X.Y.Z/`, relativní odkaz `current` a atomicky zapisovaný výsledek `aktualizace.json`. `--boot` instaluje chybějící nebo novější verzi z obrazu stejnou funkcí `activate()` jako updater; při neúspěchu se startuje existující `current`. Starší ani stejný obraz `current` nepřepisuje.
+
+`activate()` připraví strom v `releases/X.Y.Z.tmp`, ověří `app.py` a `VERSION`, spustí `--selftest` a `--migrate` a teprve poté atomicky přepne `current`. `execv` spustí aktivní kód ve stejném procesu, bez Docker socketu. Návrat přepíná jen kód. Bez `NAKUPY_CODE` se ve Správě ukáže pouze verze a „Aktualizace přes git“.
+
+Pro test v izolovaném kontejneru použij kopii dat bez klíče Foundry a nastav `NAKUPY_UPDATE_API` na původ testovacího HTTP serveru. Server vrací GitHub JSON z `GET /repos/vitezslavs/nakupy/releases/latest` (`tag_name`, `body`, `assets` s `name`, `digest`, `browser_download_url`). Vytvoř `git archive` s prefixem `nakupy-X.Y.Z/` a odpovídající `VERSION` a SHA-256. Příloha i všechna přesměrování musí mít stejné schéma, host a port jako testovací API. Bez této proměnné se přijímá příloha pouze z GitHubu a jeho povolené HTTPS CDN. Server a archivy nech mimo repozitář.
 
 ## Pravidla pro změny
 

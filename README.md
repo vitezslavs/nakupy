@@ -32,9 +32,13 @@ Kontejner zapisuje do `./data` jako uživatel s UID 1000. Pro první spuštění
 3. Vyplň endpoint, klíč a modely a klikni na **Ověřit a uložit**. Ověření provede krátké **placené volání** na každý různý zvolený model. Pro vyzkoušení instalace bez klíče a nákladů nech formulář prázdný a nic nenahrávej. Při čtení se doklady odesílají do Foundry.
 4. V přehledu **Věci** vyber, kdo doklad nahrává, a vlož fakturu nebo fotku účtenky. Zpracování běží na pozadí.
 
+Od verze 1.4.0 může správce v Dockeru použít **Správa → Aktualizace** a případně vrátit předchozí kód. Přechod z 1.3.0 a změny samotného obrazu vyžadují [nové sestavení](docs/PROVOZ.md#aktualizace).
+
 ## Kdo má k čemu přístup
 
 **Pouze pro důvěryhodnou LAN nebo VPN. Nevystavuj aplikaci veřejnému internetu.** Doklady i věci jsou společné: kdokoli s přístupem k webu je může bez přihlášení prohlížet, přidávat a upravovat. Mazání a Správa (osoby, kategorie, nastavení a logy) vyžadují přihlášení správce e-mailem a heslem. Volba osoby u dokladu není přihlášení ani omezení přístupu.
+
+Aktualizace ukládá spustitelný kód na zapisovatelný svazek; kdo může na svazek zapisovat, může změnit i to, co aplikace spustí.
 
 ## Vydání verze
 

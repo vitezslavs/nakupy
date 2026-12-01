@@ -14,6 +14,7 @@ import base64
 import contextlib
 import datetime as dt
 import getpass
+import gzip
 import hashlib
 import hmac
 import html
@@ -31,7 +32,9 @@ import socket
 import sqlite3
 import ssl
 import stat
+import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -45,9 +48,19 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
+CODE = Path(os.environ["NAKUPY_CODE"]).absolute() if os.environ.get("NAKUPY_CODE") else None
+GITHUB_API = "https://api.github.com"
+UPDATE_API = os.environ.get("NAKUPY_UPDATE_API", GITHUB_API)
+UPDATE_REPO = "/repos/vitezslavs/nakupy/releases/latest"
+UPDATE_LOCK = threading.Lock()
+UPDATE_PAGE_SENT = threading.Event()
+UPDATE_MAX = 50_000_000
+UPDATE_UNPACK_MAX = 100_000_000
+UPDATE_MEMBERS_MAX = 10_000
+UPDATE_UNVERIFIED = ".nakupy-neovereno"
 PORT = int(os.environ.get("NAKUPY_PORT", "8098"))
 ENV_FILE = os.environ.get("FOUNDRY_ENV_FILE", "")
 MODEL = "gpt-6.1-sol"
@@ -89,7 +102,7 @@ def now():
 
 
 def parse_version(v):
-    if not isinstance(v, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
+    if not isinstance(v, str) or len(v) > 40 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
         raise ValueError("verze musí být ve tvaru X.Y.Z")
     return tuple(int(x) for x in v.split("."))
 
@@ -243,6 +256,395 @@ def migrate():
                       number, description, step, time.monotonic() - start, type(exc).__name__, exc)
             raise
         log.info("migrace: schéma %d, hotovo za %.3f s", known, time.monotonic() - start)
+
+# ---------- aktualizace ----------
+
+def update_step(version, step, result, detail="", level=logging.INFO):
+    log.log(level, "aktualizace %s → %s: krok %s, %s%s", VERSION, version, step, result,
+            f" ({detail})" if detail else "")
+
+
+def update_status(previous, version, result, step, reason=""):
+    record = dict(time=now(), previous=previous or "–", version=version, result=result, step=step, reason=reason)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CODE, delete=False) as f:
+        path = Path(f.name)
+        try:
+            json.dump(record, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(path, CODE / "aktualizace.json")
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def read_update_status():
+    try:
+        with (CODE / "aktualizace.json").open(encoding="utf-8") as f:
+            data = json.loads(f.read(8192))
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError, RecursionError) as exc:
+        log.warning("aktualizace: stav nelze přečíst (%s)", type(exc).__name__)
+    return {}
+
+
+def release_version(path):
+    app = path / "app.py"
+    if not app.is_file() or app.is_symlink() or app.stat().st_size > 5_000_000:
+        raise RuntimeError("chybí platný app.py")
+    matches = re.findall(r'^VERSION = "([0-9.]+)"[ \t]*$', app.read_text(encoding="utf-8"), re.MULTILINE)
+    if len(matches) != 1:
+        raise RuntimeError("chybí jednoznačná VERSION v app.py")
+    parse_version(matches[0])
+    return matches[0]
+
+
+def installed_releases(unverified=False):
+    releases = CODE / "releases"
+    if not releases.is_dir():
+        return []
+    return sorted((p.name for p in releases.iterdir()
+                   if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p.name)
+                   and len(p.name) <= 40 and p.is_dir() and not p.is_symlink()
+                   and (p / UPDATE_UNVERIFIED).exists() == unverified),
+                  key=parse_version, reverse=True)
+
+
+def active_release():
+    current = CODE / "current"
+    if not current.is_symlink() and not current.exists():
+        return None
+    target = Path(os.readlink(current))
+    if target != Path("releases", target.name) or target.name not in installed_releases():
+        raise RuntimeError("neplatný odkaz current")
+    if release_version(CODE / target) != target.name:
+        raise RuntimeError("verze current neodpovídá adresáři")
+    return target.name
+
+
+def update_switch(version):
+    tmp = CODE / "current.tmp"
+    tmp.unlink(missing_ok=True)
+    try:
+        tmp.symlink_to(Path("releases", version))
+        os.replace(tmp, CODE / "current")
+    finally:
+        tmp.unlink(missing_ok=True)
+    update_step(version, "přepnutí", "ok")
+
+
+def unpack_release(src, target, version):
+    # Omez i dekomprimovaný tar (včetně PAX metadat), ne pouze velikosti souborů z hlaviček.
+    prefix = f"nakupy-{version}"
+    count = files = 0
+    target.mkdir()
+    with tempfile.TemporaryFile(dir=target.parent) as raw, gzip.open(src, "rb") as packed:
+        size = 0
+        while chunk := packed.read(65536):
+            size += len(chunk)
+            if size > UPDATE_UNPACK_MAX:
+                raise RuntimeError("rozbalený archiv překročil limit")
+            raw.write(chunk)
+        raw.seek(0)
+        with tarfile.open(fileobj=raw, mode="r:") as archive:
+            for entry in archive:
+                count += 1
+                name = entry.name.split("/")
+                if count > UPDATE_MEMBERS_MAX or name[0] != prefix or any(x in ("", ".", "..") for x in name) \
+                        or "\\" in entry.name or not (entry.isdir() or entry.isreg()) or entry.sparse is not None \
+                        or (len(name) == 1 and not entry.isdir()):
+                    raise RuntimeError("neplatná položka archivu")
+                if len(name) > 1:
+                    archive.extract(entry.replace(name="/".join(name[1:])), target, filter="data")
+                    files += entry.isreg()
+    update_step(version, "rozbalení", "ok", f"{files} souborů, {count} položek")
+
+
+def run_candidate(app, version, option):
+    # Nespouští web ani proces obnovy dokladů. Výstup nejde přímo do sdíleného logu.
+    env = {"NAKUPY_DATA": os.path.abspath(DATA), "FOUNDRY_ENV_FILE": os.devnull, "NAKUPY_UPDATE_CHILD": "1"}
+    with tempfile.TemporaryFile() as stderr:
+        try:
+            run = subprocess.run([sys.executable, str(app), "--" + option], env=env, timeout=300,
+                                 stdout=subprocess.DEVNULL, stderr=stderr)
+        except subprocess.TimeoutExpired:
+            update_step(version, option, "timeout", "bez EXIT po 300 s", logging.WARNING)
+            raise
+        finally:
+            stderr.seek(max(0, stderr.tell() - 32768))
+            for line in stderr.read().decode("utf-8", errors="replace").splitlines()[-20:]:
+                # Volný text potomka může obsahovat osobní údaje nebo URL. Z diagnostiky
+                # propouštěj jen známé zprávy bez libovolných parametrů.
+                message = line.split(" [-] ", 1)[-1]
+                if backup := re.fullmatch(r"záloha migrace: .*/(nakupy-pred-schema[0-9]+-[0-9]{8}-[0-9]{6}\.db), "
+                                          r"([0-9]+) B, integrity_check: \['ok'\]", message):
+                    message = f"záloha migrace: {backup[1]}, {backup[2]} B, integrity_check: ok"
+                safe = backup or re.fullmatch(r"migrace: (?:start )?schéma [0-9]+(?: → [0-9]+|, hotovo za [0-9.]+ s"
+                                    r"| je novější než známé [0-9]+, ponechávám beze změny)"
+                                    r"|(?:AssertionError|RuntimeError|sqlite3\.OperationalError):?", message)
+                update_step(version, option, "stderr", message if safe else "[skrytý detail]")
+    update_step(version, option, "ok" if run.returncode == 0 else "selhalo", f"EXIT {run.returncode}",
+                logging.INFO if run.returncode == 0 else logging.WARNING)
+    if run.returncode:
+        raise RuntimeError(f"{option} skončil s EXIT {run.returncode}")
+
+
+def update_failure(exc, previous, version, step):
+    # RuntimeError instances created by the updater contain only controlled text.
+    reason = str(exc) if type(exc) is RuntimeError else {
+        subprocess.TimeoutExpired: "kandidát překročil limit 300 s",
+        TimeoutError: "vypršel časový limit",
+        tarfile.ReadError: "archiv nelze přečíst",
+        gzip.BadGzipFile: "neplatný gzip",
+        json.JSONDecodeError: "neplatná odpověď o vydání",
+    }.get(type(exc), "krok se nezdařil")
+    update_step(version, step, "selhalo", f"{type(exc).__name__}: {reason}", logging.WARNING)
+    try:
+        update_status(previous, version, "chyba", step, reason)
+    except OSError as write_error:
+        update_step(version, "zápis výsledku", "selhalo", type(write_error).__name__, logging.ERROR)
+
+
+def activate(src, version):
+    """Instalace z image nebo z ověřeného archivu; společná brána před přepnutím."""
+    parse_version(version)
+    src = Path(src)
+    releases = CODE / "releases"
+    target, stage, saved = (releases / (version + ext) for ext in ("", ".tmp", ".old"))
+    previous, step, installed = None, "příprava", False
+    try:
+        previous = active_release()
+        if previous is not None and parse_version(version) <= parse_version(previous):
+            raise RuntimeError("kandidát není novější než current")
+        releases.mkdir(parents=True, exist_ok=True)
+        if (target / UPDATE_UNVERIFIED).exists() and not target.is_symlink():
+            shutil.rmtree(target)  # předchozí proces skončil před ověřením kandidáta
+        if saved.exists() and not target.exists():
+            saved.rename(target)  # případ po přerušení před přesunem kandidáta
+        shutil.rmtree(stage, ignore_errors=True)
+        step = "kopie z image" if src.is_dir() else "rozbalení"
+        update_step(version, step, "start")
+        if src.is_dir():
+            shutil.copytree(src, stage)
+        else:
+            unpack_release(src, stage, version)
+        step = "ověření kandidáta"
+        if release_version(stage) != version:
+            raise RuntimeError("VERSION neodpovídá požadované verzi")
+        (stage / UPDATE_UNVERIFIED).touch(exist_ok=False)
+        if target.exists():
+            if saved.exists():
+                shutil.rmtree(saved)
+            target.rename(saved)
+        stage.rename(target)
+        installed = True
+        update_step(version, step, "ok")
+        for step in ("selftest", "migrate"):
+            update_step(version, step, "start")
+            run_candidate(target / "app.py", version, step)
+        step = "přepnutí"
+        (target / UPDATE_UNVERIFIED).unlink()
+        update_switch(version)
+    except Exception as exc:
+        update_failure(exc, previous, version, step)
+        shutil.rmtree(stage, ignore_errors=True)
+        if installed:
+            shutil.rmtree(target, ignore_errors=True)
+        if saved.exists() and not target.exists():
+            try:
+                saved.rename(target)
+            except OSError as cleanup_error:
+                update_step(version, "úklid", "selhalo", type(cleanup_error).__name__, logging.WARNING)
+        return False
+    try:
+        if saved.exists():
+            shutil.rmtree(saved)
+        versions = installed_releases()
+        retain = {version, *[v for v in versions if parse_version(v) < parse_version(version)][:2]}
+        for old in versions + installed_releases(unverified=True):
+            if old not in retain:
+                shutil.rmtree(releases / old)
+        update_step(version, "retence", "ok")
+    except OSError as exc:
+        update_step(version, "retence", "selhalo", type(exc).__name__, logging.WARNING)
+    return True
+
+
+def exec_current():
+    os.execv(sys.executable, [sys.executable, str(CODE / "current" / "app.py")])
+
+
+def boot_update():
+    previous = active_release()
+    if previous is None or parse_version(VERSION) > parse_version(previous):
+        update_step(VERSION, "boot", "instalace z image", previous or "current chybí")
+        if activate(HERE, VERSION):
+            update_status(previous, VERSION, "ok", "boot")
+        elif previous is None:
+            return 1
+        else:
+            update_step(previous, "boot", "start předchozí verze", "instalace selhala", logging.WARNING)
+    elif parse_version(VERSION) < parse_version(previous):
+        update_step(previous, "boot", "ponechávám current", "image má nižší verzi", logging.WARNING)
+    else:
+        update_step(previous, "boot", "ponechávám current", "stejná verze")
+    exec_current()
+
+
+def check_update_url_text(url):
+    if not isinstance(url, str) or not url.isascii() or not url or len(url) > 8192 \
+            or any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url or "#" in url:
+        raise RuntimeError("neplatná URL aktualizace")
+
+
+def update_url(url):
+    check_update_url_text(url)
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ("https", "http") \
+                or not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", u.netloc) \
+                or u.port == 0:
+            raise ValueError
+        return u, (u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80))
+    except ValueError:
+        raise RuntimeError("neplatný původ URL aktualizace") from None
+
+
+def update_get(url, version, step, limit, timeout, dest, asset=None):
+    api, origin = update_url(UPDATE_API)
+    if api.path not in ("", "/") or api.query or "?" in UPDATE_API:
+        raise RuntimeError("testovací API musí být jen původ (schéma, host a port)")
+    deadline = time.monotonic() + timeout
+    digest, size = hashlib.sha256(), 0
+    for hop in range(5):
+        u, actual = update_url(url)
+        if not asset or UPDATE_API != GITHUB_API:
+            allowed = actual == origin
+        elif not hop:
+            allowed = (actual == ("https", "github.com", 443) and "?" not in url
+                       and u.path == f"/vitezslavs/nakupy/releases/download/v{version}/{asset}")
+        else:
+            allowed = (actual[0] == "https" and actual[2] == 443
+                       and actual[1].endswith(".githubusercontent.com"))
+        if not allowed:
+            raise RuntimeError("cizí host, původ nebo cesta aktualizace")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        connect = http.client.HTTPSConnection if actual[0] == "https" else http.client.HTTPConnection
+        with contextlib.closing(connect(actual[1], actual[2], timeout=remaining)) as conn:
+            path = u.path or "/"
+            conn.request("GET", path + ("?" + u.query if u.query else ""), headers={"User-Agent": UA})
+            sock = conn.sock
+            with conn.getresponse() as response:
+                status = response.status
+                update_step(version, step, "HTTP", str(status))
+                if status in (301, 302, 303, 307, 308):
+                    location = response.getheader("Location")
+                    check_update_url_text(location)
+                    url = urllib.parse.urljoin(url, location)
+                    continue
+                if status != 200:
+                    raise RuntimeError(f"zdroj odpověděl HTTP {status}")
+                length = response.getheader("Content-Length")
+                if length is not None and (not re.fullmatch(r"[0-9]{1,12}", length) or int(length) > limit):
+                    raise RuntimeError("odpověď překročila limit nebo má neplatnou délku")
+                # Poslední read1 může zavřít odpověď i její socket.
+                while not response.isclosed():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    if sock is not None:
+                        sock.settimeout(remaining)
+                    chunk = response.read1(min(65536, limit - size + 1))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        raise RuntimeError("odpověď překročila limit")
+                    dest.write(chunk)
+                    digest.update(chunk)
+                if response.length not in (0, None):
+                    raise RuntimeError("neúplná odpověď zdroje")
+                return size, digest.hexdigest()
+    raise RuntimeError("příliš mnoho přesměrování")
+
+
+def latest_release():
+    import io
+
+    with io.BytesIO() as data:
+        update_get(UPDATE_API.rstrip("/") + UPDATE_REPO, VERSION, "kontrola", 2_000_000, 15, data)
+        release = json.loads(data.getvalue())
+    if not isinstance(release, dict):
+        raise RuntimeError("neplatná odpověď o vydání")
+    tag = release.get("tag_name")
+    if release.get("draft") or release.get("prerelease") or not isinstance(tag, str) or not tag.startswith("v"):
+        raise RuntimeError("zdroj nevrátil publikované vydání")
+    version = tag[1:]
+    parse_version(version)
+    older = parse_version(version) < parse_version(VERSION)
+    update_step(version, "kontrola", "nalezená verze", "nižší verze se nenabízí" if older else "",
+                logging.WARNING if older else logging.INFO)
+    return version, release
+
+
+def download_release(version, release, target):
+    asset = f"nakupy-{version}.tar.gz"
+    assets = release.get("assets")
+    matches = [a for a in assets if isinstance(a, dict) and a.get("name") == asset] if isinstance(assets, list) else []
+    if len(matches) != 1:
+        raise RuntimeError("nenalezena jednoznačná příloha vydání")
+    expected = matches[0].get("digest")
+    if not isinstance(expected, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", expected):
+        raise RuntimeError("chybí platný digest sha256")
+    with target.open("xb") as f:
+        size, digest = update_get(matches[0].get("browser_download_url"), version, "stažení",
+                                  UPDATE_MAX, 120, f, asset)
+    ok = hmac.compare_digest(digest, expected[7:].lower())
+    update_step(version, "stažení", "ok" if ok else "odmítnuto", f"{size} B, shoda sha256: {'ano' if ok else 'ne'}",
+                logging.INFO if ok else logging.WARNING)
+    if not ok:
+        raise RuntimeError("kontrolní součet sha256 nesouhlasí")
+
+
+def update_worker(version, rollback):
+    step = "návrat" if rollback else "kontrola"
+    try:
+        update_step(version, step, "start")
+        if rollback:
+            if version not in installed_releases() or release_version(CODE / "releases" / version) != version:
+                raise RuntimeError("předchozí verze není dostupná")
+            update_switch(version)
+        else:
+            found, release = latest_release()
+            if found != version or parse_version(version) <= parse_version(VERSION):
+                raise RuntimeError("nabídka se změnila; zkontroluj verzi znovu")
+            step = "stažení"
+            releases = CODE / "releases"
+            releases.mkdir(parents=True, exist_ok=True)
+            archive = releases / f".stazeno-{version}.tgz"
+            archive.unlink(missing_ok=True)
+            try:
+                download_release(version, release, archive)
+                if not activate(archive, version):
+                    return
+            finally:
+                archive.unlink(missing_ok=True)
+        step = "zápis výsledku"
+        update_status(VERSION, version, "ok", "návrat" if rollback else "aktivace")
+        step = "exec"
+        # Dej přesměrovanému prohlížeči šanci dostat stránku s meta refresh
+        # ještě ze starého procesu (u návratu nemusí před execv nic trvat).
+        UPDATE_PAGE_SENT.wait(timeout=3)
+        update_step(version, step, "start")
+        exec_current()
+    except Exception as exc:
+        update_failure(exc, VERSION, version, step)
+    finally:
+        UPDATE_LOCK.release()
 
 # ---------- osoby a správci (osoby zakládá správce; přihlašuje se jen správce, e-mailem) ----------
 
@@ -866,7 +1268,8 @@ def kat(name):
 
 def page(title, body, admin=None, refresh=False, active="", bare=False):
     """Stránka s lištami pro každého; `admin` = přihlášený správce (jinak None), `bare` = jen přihlášení."""
-    meta = '<meta http-equiv="refresh" content="15">' if refresh else ""
+    reload = f"; url={E(refresh)}" if isinstance(refresh, str) else ""
+    meta = f'<meta http-equiv="refresh" content="15{reload}">' if refresh else ""
     head = f"""<!doctype html><html lang="cs"><head><meta charset="utf-8">{meta}
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · Nákupy</title>
 <link rel="icon" href="/static/favicon.svg"><link rel="stylesheet" href="/static/nakupy.css?v={STATIC_V}">{CLIENT_ERROR_JS}</head>"""
@@ -1325,7 +1728,50 @@ def account_page(user, msg=""):
     return page("Účet", body, user, active="sprava")
 
 
-def admin_page(admin, msg="", foundry_msg=""):
+UPDATE_ROUTE = "/admin/aktualizace"
+UPDATE_ANCHOR = "/admin#aktualizace"
+
+
+def update_panel(offer, message, running):
+    if CODE is None:
+        return f'<p class="mute">Verze {E(VERSION)} · Aktualizace přes git</p>'
+    releases = installed_releases()
+    status = read_update_status()
+
+    def button(action, label, version=None):
+        fields = f'<input type="hidden" name="version" value="{E(version)}">' if version else ""
+        confirm = f""" onsubmit="return confirm('{E(label)}?');" """ if version else ""
+        return (f'<form method="post" action="{UPDATE_ROUTE}/{action}#aktualizace"{confirm}>'
+                f'{fields}<button class="btn">{E(label)}</button></form>')
+
+    last = "–"
+    if status:
+        last = "{time} · {previous} → {version} · {result} · krok {step}{reason}".format(
+            **{k: E(str(status.get(k, "–"))) for k in ("time", "previous", "version", "result", "step")},
+            reason=" · " + E(str(status["reason"])) if status.get("reason") else "")
+    actions = ""
+    if running:
+        actions = '<p class="zprava info">Probíhá aktualizace nebo zápis dokladu. Stránka se obnoví.</p>'
+    else:
+        actions = '<div class="akce">' + button("zkontrolovat", "Zkontrolovat")
+        for version in releases:
+            if parse_version(version) < parse_version(VERSION):
+                actions += button("vratit", f"Vrátit verzi {version}", version)
+        actions += "</div>"
+        if offer:
+            version, notes = offer
+            actions += (f'<p><b>Nová verze: {E(version)}</b></p>'
+                        f'<p style="white-space:pre-wrap">{E(notes)}</p>'
+                        + button("spustit", f"Aktualizovat na {version}", version))
+    return f"""<section class="sekce" id="aktualizace"><h2>Aktualizace</h2>
+<div class="karta" style="max-width:640px;overflow-wrap:anywhere">
+<p><b>Běžící verze:</b> {E(VERSION)}</p>
+<p><b>Verze na svazku:</b> {E(', '.join(releases) or '–')}</p>
+<p><b>Poslední výsledek:</b> {last}</p>
+{f'<p class="zprava info">{E(message)}</p>' if message else ''}{actions}</div></section>"""
+
+
+def admin_page(admin, msg="", foundry_msg="", update_offer=None, update_msg=""):
     with db() as c:
         users = c.execute("""select u.*, (select count(*) from invoices where user_id=u.id) d, (select count(*) from items i
             join invoices v on v.id=i.invoice_id where v.user_id=u.id) n from users u order by u.active desc, u.name""").fetchall()
@@ -1390,7 +1836,9 @@ def admin_page(admin, msg="", foundry_msg=""):
 <input id="f-foundry-key" name="AZURE_FOUNDRY_KEY" type="password" autocomplete="new-password">
 <small>Nech prázdné, pokud chceš ponechat dosavadní klíč.</small></div>
 {selects}<button class="btn btn-hlavni">Ověřit a uložit</button></form>"""
+    running = CODE is not None and UPDATE_LOCK.locked()
     body = f"""<div class="sekce-hlava"><h1>Správa</h1><a class="btn" href="/admin/provoz">📋 Provoz a log</a></div>{msg}
+{update_panel(update_offer, update_msg, running)}
 <section class="sekce" id="foundry"><h2>Čtení dokladů</h2>{foundry_msg}
 <div class="karta" style="max-width:640px;overflow-wrap:anywhere"><p><b>Foundry:</b> {status}</p>
 <ul>{rows}<li><b>Poslední ověření:</b> {E(verified or 'neověřeno')}</li></ul>{editor}</div></section>
@@ -1405,7 +1853,9 @@ se nenabízí, její doklady a věci zůstanou. Do Správy se přihlašuje jen s
 <section class="sekce"><h2>Kategorie</h2><div style="overflow-x:auto"><table class="tabulka"><tr><th>Název</th><th>Věcí</th></tr>{ctr}</table></div>
 <form method="post" action="/admin/kategorie" class="akce" style="margin-top:14px"><input name="name" placeholder="nová kategorie" aria-label="Nová kategorie" required style="flex:1;width:auto">
 <button class="btn">Přidat</button></form></section>"""
-    return page("Správa", body, admin, active="sprava")
+    # Stejná cesta s kotvou nestačí: prohlížeč může zůstat ve starém dokumentu.
+    refresh = UPDATE_ANCHOR.replace("#", f"?reload={secrets.token_hex(8)}#", 1) if running else False
+    return page("Správa", body, admin, refresh=refresh, active="sprava")
 
 
 CHECK_FAILURES = {}
@@ -1501,6 +1951,7 @@ def ops_page(user, query):
     body = f"""<p><a href="/admin">← Zpět na správu</a></p><h1>Provoz</h1>
 <section class="karta"><h2>Kontrola po nasazení</h2>
 <ul><li>Verze: {VERSION}</li>
+{'<li>✗ testovací zdroj aktualizací</li>' if UPDATE_API != GITHUB_API else ''}
 {''.join(f'<li>{("✓" if ok else "✗")} {E(label)}</li>' for _, ok, label in results)}
 <li>LLM dnes: ${spent:.2f} z ${daily_limit():g}</li></ul>
 <p class="mute">Běží od: {cz_date(STARTED)} {STARTED[11:19]}</p></section>
@@ -1709,7 +2160,11 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/ucet":
             return self.html(account_page(self.user))
         if u.path == "/admin":
-            return self.html(admin_page(self.user))
+            updating = CODE is not None and UPDATE_LOCK.locked()
+            self.html(admin_page(self.user))
+            if updating:
+                UPDATE_PAGE_SENT.set()
+            return
         if u.path == "/admin/provoz":
             return self.html(ops_page(self.user, urllib.parse.parse_qs(u.query)))
         if u.path == "/admin/provoz/log":
@@ -1790,6 +2245,14 @@ class H(BaseHTTPRequestHandler):
             return self.login(form)
         self.auth()
         try:
+            if CODE is not None and (path == "/nahrat" or re.fullmatch(r"/faktura/\d+/znovu", path)):
+                # Zápis pending + commit nesmí proklouznout mezi kontrolou fronty a execv.
+                if not UPDATE_LOCK.acquire(blocking=False):
+                    return self.send(409, "Právě probíhá aktualizace nebo zápis dokladu. Zkus to znovu.".encode())
+                try:
+                    return self.route(path, form)
+                finally:
+                    UPDATE_LOCK.release()
             self.route(path, form)
         except (ValueError, KeyError) as exc:
             log.warning("POST %s, %s: %r", path, self.who(), exc)
@@ -2039,7 +2502,61 @@ class H(BaseHTTPRequestHandler):
                              headers=[ck])
         self.send(303, loc="/", headers=[ck])
 
+    def update_action(self, action, form):
+        if CODE is None or action not in ("zkontrolovat", "spustit", "vratit"):
+            return self.html(None)
+
+        def refuse(message, status=409):
+            update_step(VERSION, action, "odmítnuto", message, logging.WARNING)
+            return self.html(admin_page(self.user, update_msg=message), status)
+
+        if action == "zkontrolovat":
+            if UPDATE_LOCK.locked():
+                return self.send(303, loc=UPDATE_ANCHOR)
+            try:
+                version, release = latest_release()
+                if parse_version(version) <= parse_version(VERSION):
+                    return self.html(admin_page(self.user, update_msg="Máš nejnovější verzi"))
+                notes = release.get("body")
+                notes = notes[:4000].encode("utf-8", "replace").decode("utf-8") if isinstance(notes, str) else ""
+                return self.html(admin_page(self.user, update_offer=(version, notes)))
+            except Exception as exc:
+                update_step(VERSION, "kontrola", "selhalo", type(exc).__name__, logging.WARNING)
+                return self.html(admin_page(self.user, update_msg="Vydání se nepodařilo zkontrolovat. Podrobnosti jsou v logu."), 502)
+        rollback = action == "vratit"
+        version = form.get("version")
+        try:
+            order = parse_version(version)
+        except ValueError:
+            return refuse("Neplatná verze.", 400)
+        current = parse_version(VERSION)
+        if (rollback and order >= current) or (not rollback and order <= current):
+            return refuse("Pro návrat vyber starší verzi." if rollback else "Aktualizace musí být novější.", 400)
+        if not UPDATE_LOCK.acquire(blocking=False):
+            return refuse("Jiná aktualizace nebo zápis dokladu už probíhá.")
+        started = False
+        try:
+            if active_release() != VERSION:
+                return refuse("Běžící verze neodpovídá odkazu current. Zkontroluj Provoz.")
+            if rollback and version not in installed_releases():
+                return refuse("Předchozí verze není dostupná.")
+            with contextlib.closing(db()) as c:
+                if c.execute("select 1 from invoices where state='pending' limit 1").fetchone():
+                    return refuse("Nejdřív nech doběhnout rozpracované doklady.")
+            log.info("aktualizace: %s %s → %s, %s", action, VERSION, version, self.who())
+            UPDATE_PAGE_SENT.clear()
+            try:
+                self.send(303, loc=UPDATE_ANCHOR)
+            finally:
+                bg(update_worker, version, rollback)
+                started = True
+        finally:
+            if not started:
+                UPDATE_LOCK.release()
+
     def admin(self, path, form):
+        if path.startswith(UPDATE_ROUTE + "/"):
+            return self.update_action(path.removeprefix(UPDATE_ROUTE + "/"), form)
         if path == "/admin/foundry":
             config, sources = settings()
             keys = ("AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_KEY", "NAKUPY_MODEL", "NAKUPY_MODEL_IMG")
@@ -2265,7 +2782,8 @@ def selftest():
         assert session_user(c, new_session(c, b)) is None  # přihlášení platí jen pro správce
         assert session_user(c, new_session(c, a, REMEMBER_DAYS))["id"] == a
         assert c.execute("select max(expires) from sessions").fetchone()[0] > str(dt.date.today().year + 1)
-    with patch.dict(os.environ, {}, clear=True), patch.object(sys.modules[__name__], "ENV_FILE", os.devnull):
+    with patch.dict(os.environ, {}, clear=True), patch.multiple(sys.modules[__name__], ENV_FILE=os.devnull, CODE=None,
+                                                               UPDATE_API=GITHUB_API):
         selftest_http(b, item, inv)
     with db() as c:
         c.execute("update users set active=0 where id=?", (a,))
@@ -2273,6 +2791,7 @@ def selftest():
     selftest_migration()
     selftest_schema()
     selftest_llm_limits()
+    selftest_updater()
     print("selftest OK")
 
 
@@ -2347,6 +2866,33 @@ def selftest_http(person, item, inv):
             admin = session_user(c, http.cookies.SimpleCookie(ck)["s"].value)
         assert admin and admin["email"] == "a@x" and admin["is_admin"] == 1, "login session not visible after HTTP 303"
         assert req("/admin", cookie=ck)[0] == 200 and 'Smazat věc</button>' in req(f"/vec/{item}", cookie=ck)[2]
+        assert "Aktualizace přes git" in req("/admin", cookie=ck)[2]
+        route = UPDATE_ROUTE + "/zkontrolovat"
+        assert req(route, {}, cookie=ck)[0] == 404
+        with tempfile.TemporaryDirectory() as code, \
+                patch.multiple(sys.modules[__name__], CODE=Path(code), UPDATE_API="http://updater.invalid:8199"), \
+                patch.object(sys.modules[__name__], "latest_release") as latest:
+            offered = ".".join(str(n) for n in (*parse_version(VERSION)[:2], parse_version(VERSION)[2] + 1))
+            latest.return_value = offered, {"body": "<script>poznámka</script>"}
+            assert req(route, {})[0] == 303
+            assert req(route, {}, cookie=ck, origin="http://jiny.invalid")[0] == 403
+            latest.assert_not_called()
+            s, _, body = req(route, {}, cookie=ck)
+            assert s == 200 and f"Aktualizovat na {offered}" in body
+            assert "&lt;script&gt;poznámka&lt;/script&gt;" in body and "<script>poznámka" not in body
+            assert "✗ testovací zdroj aktualizací" in req("/admin/provoz", cookie=ck)[2]
+            with patch.object(sys.modules[__name__], "active_release", return_value=VERSION):
+                s, _, body = req(UPDATE_ROUTE + "/spustit", {"version": offered}, cookie=ck)
+                assert s == 409 and "rozpracované doklady" in body
+            assert req(UPDATE_ROUTE + "/spustit", {"version": VERSION}, cookie=ck)[0] == 400
+            with UPDATE_LOCK:
+                refresh = r'http-equiv="refresh" content="15; url=(/admin\?reload=[0-9a-f]{16})#aktualizace"'
+                first = re.search(refresh, req("/admin", cookie=ck)[2])
+                assert first
+                second = re.search(refresh, req(first[1], cookie=ck)[2])
+                assert second and second[1] != first[1]
+                assert req(UPDATE_ROUTE + "/spustit", {"version": offered}, cookie=ck)[0] == 409
+            assert 'http-equiv="refresh"' not in req(second[1], cookie=ck)[2]
         assert req("/admin/uzivatel", {"name": "Jana"}, cookie=ck)[0] == 200
         assert req("/admin/uzivatel", {"name": "Jana"}, cookie=ck)[0] == 400  # stejné jméno podruhé
         jana = count("select id from users where name='Jana'")
@@ -2916,6 +3462,173 @@ def selftest_llm_limits():
                 pass
 
 
+def selftest_updater():
+    import io
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    module = sys.modules[__name__]
+    assert parse_version("1.4.0") > parse_version("1.3.9")
+
+    def rejected(call, text):
+        try:
+            call()
+        except (ValueError, RuntimeError) as exc:
+            assert text in str(exc), str(exc)
+        else:
+            raise AssertionError(f"chybí odmítnutí: {text}")
+
+    rejected(lambda: parse_version("../1.4.0"), "X.Y.Z")
+
+    # Skutečné HTTPResponse a životnost socketu, bez síťového serveru.
+    origin = "http://zdroj.invalid"
+    payload = b"{}"
+    for protocol, connection in (("1.0", "close"), ("1.1", "close"), ("1.1", "keep-alive")):
+        client, peer = socket.socketpair()
+        with client, peer, io.BytesIO() as data, patch.object(module, "UPDATE_API", origin), \
+                patch.object(http.client.HTTPConnection, "connect", lambda conn: setattr(conn, "sock", client)):
+            peer.sendall((f"HTTP/{protocol} 200 OK\r\nConnection: {connection}\r\n"
+                          f"Content-Length: {len(payload)}\r\n\r\n").encode("ascii") + payload)
+            assert update_get(origin, VERSION, "kontrola", len(payload), 1, data) == (
+                len(payload), hashlib.sha256(payload).hexdigest())
+            assert data.getvalue() == payload
+
+    with tempfile.TemporaryDirectory() as folder, patch.object(module, "CODE", Path(folder, "code")):
+        image, version = Path(folder, "image"), "1.4.0"
+        image.mkdir()
+        (image / "app.py").write_text(f'VERSION = "{version}"\n')
+        (image / "README.md").write_text("další soubor")
+        for bad in ("../app.py", "/app.py", f"nakupy-{version}/../app.py", f"nakupy-{version}/link"):
+            archive = Path(folder, "bad.tgz")
+            with tarfile.open(archive, "w:gz") as t:
+                entry = tarfile.TarInfo(bad)
+                if bad.endswith("link"):
+                    entry.type = tarfile.SYMTYPE
+                    entry.linkname = "app.py"
+                t.addfile(entry)
+            assert not activate(archive, version)
+            assert not (CODE / "releases" / f"{version}.tmp").exists()
+            assert "neplatná položka" in read_update_status()["reason"]
+        with tarfile.open(archive, "w:gz") as t:
+            t.add(image, arcname=f"nakupy-{version}")
+        with patch.object(module, "UPDATE_UNPACK_MAX", 8):
+            assert not activate(archive, version) and "překročil limit" in read_update_status()["reason"]
+
+        releases = CODE / "releases"
+        for v in ("1.1.0", "1.2.0", "1.3.9"):
+            dst = releases / v
+            dst.mkdir()
+            (dst / "app.py").write_text(f'VERSION = "{v}"\n')
+        update_switch("1.3.9")
+        abandoned = releases / "1.3.10"
+        abandoned.mkdir()
+        (abandoned / UPDATE_UNVERIFIED).touch()
+        assert "1.3.10" not in installed_releases()
+        with patch.object(subprocess, "run") as child:
+            ok, fail = SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)
+            for step, results in (("selftest", [fail]), ("migrate", [ok, fail])):
+                child.side_effect = results
+                assert not activate(image, version)
+                assert active_release() == "1.3.9" and not (releases / version).exists()
+                assert read_update_status()["step"] == step and "EXIT 1" in read_update_status()["reason"]
+            child.reset_mock()
+            child.side_effect = [ok, ok]
+            assert activate(archive, version) and active_release() == version
+            assert (releases / version / "README.md").read_text() == "další soubor"
+            assert installed_releases() == [version, "1.3.9", "1.2.0"]
+            assert not abandoned.exists()
+            assert [c.args[0][-1] for c in child.call_args_list] == ["--selftest", "--migrate"]
+            assert all(c.kwargs["timeout"] == 300 and c.kwargs["env"]["NAKUPY_DATA"] == os.path.abspath(DATA)
+                       and c.args[0][1] == str(releases / version / "app.py") for c in child.call_args_list)
+
+        with patch.multiple(module, VERSION=version, HERE=str(image)), patch.object(module, "activate") as install, \
+                patch.object(os, "execv") as execv:
+            for previous, success in ((None, True), ("1.3.9", True), (version, True), ("1.5.0", True),
+                                      (None, False), ("1.3.9", False)):
+                install.reset_mock(return_value=True)
+                execv.reset_mock()
+                install.return_value = success
+                with patch.object(module, "active_release", return_value=previous):
+                    result = boot_update()
+                if previous in (None, "1.3.9"):
+                    install.assert_called_once_with(str(image), version)
+                else:
+                    install.assert_not_called()
+                if previous is None and not success:
+                    assert result == 1
+                    execv.assert_not_called()
+                else:
+                    execv.assert_called_once_with(sys.executable, [sys.executable, str(CODE / "current" / "app.py")])
+
+        def response(payload=b"", status=200, location=None):
+            r = MagicMock()
+            r.__enter__.return_value = r
+            r.status, r.length = status, 0
+            r.isclosed.return_value = False
+            r.getheader.side_effect = {"Location": location}.get
+            r.read1 = io.BytesIO(payload).read1
+            return r
+
+        name = f"nakupy-{version}.tar.gz"
+        github = f"https://github.com/vitezslavs/nakupy/releases/download/v{version}/{name}"
+        cdn = "https://release-assets.githubusercontent.com/podepsana-cesta?example=synthetic"
+        asset = {"name": name, "browser_download_url": github}
+        release = {"assets": [asset], "tag_name": "v" + version}
+        target = Path(folder, "download.tgz")
+        payload = b"fake archiv"
+        with patch.object(module, "UPDATE_API", GITHUB_API), patch.object(http.client, "HTTPSConnection") as https, \
+                patch.object(http.client, "HTTPConnection") as plain:
+            request = https.return_value
+            request.getresponse.return_value = response(json.dumps(release).encode())
+            assert latest_release() == (version, release)
+            assert https.call_args.args[:2] == ("api.github.com", 443)
+            assert request.request.call_args.args == ("GET", UPDATE_REPO)
+            https.reset_mock()
+            rejected(lambda: download_release(version, release, target), "digest")
+            asset["digest"] = "sha256:0000"
+            rejected(lambda: download_release(version, release, target), "digest")
+            https.assert_not_called()
+            asset["digest"] = "sha256:" + "0" * 64
+            request.getresponse.side_effect = [response(status=302, location=cdn), response(payload)]
+            rejected(lambda: download_release(version, release, target), "nesouhlasí")
+            assert [c.args[:2] for c in https.call_args_list] == [("github.com", 443), ("release-assets.githubusercontent.com", 443)]
+            target.unlink()
+            asset["digest"] = "sha256:" + hashlib.sha256(payload).hexdigest()
+            request.getresponse.side_effect = [response(status=302, location=cdn), response(payload)]
+            download_release(version, release, target)
+            assert target.read_bytes() == payload
+            target.unlink()
+            https.reset_mock()
+            for url in (github.replace("github.com", "cizi.invalid"), github.replace("github.com", "github.com@cizi.invalid"),
+                        github.replace("https:", "http:"), github + "#fragment"):
+                asset["browser_download_url"] = url
+                rejected(lambda: download_release(version, release, target), "aktualizace")
+                target.unlink()
+            https.assert_not_called()
+            asset["browser_download_url"] = github
+            request.getresponse.side_effect = [response(status=302, location="https://cizi.invalid/?tajny=synthetic")]
+            rejected(lambda: download_release(version, release, target), "cizí")
+            https.assert_called_once()
+            target.unlink()
+
+            with patch.object(module, "UPDATE_API", "http://zdroj.invalid:8199"):
+                next_url = "http://zdroj.invalid:8199/slozka/archiv"
+                asset["browser_download_url"] = next_url
+                fake = plain.return_value
+                fake.getresponse.side_effect = [response(status=302, location="novy-archiv"), response(payload)]
+                download_release(version, release, target)
+                assert [c.args[:2] for c in plain.call_args_list] == [("zdroj.invalid", 8199)] * 2
+                assert fake.request.call_args.args == ("GET", "/slozka/novy-archiv")
+                target.unlink()
+                for url in (next_url.replace("8199", "8198"), next_url.replace("http:", "https:"), github):
+                    asset["browser_download_url"] = url
+                    rejected(lambda: download_release(version, release, target), "cizí")
+                    target.unlink()
+                asset["browser_download_url"] = next_url
+                fake.getresponse.side_effect = [response(status=302, location="//jiny.invalid:8199/archiv")]
+                rejected(lambda: download_release(version, release, target), "cizí")
+
+
 def main():
     daily_limit()  # neplatná konfigurace nesmí spustit čtení ani web
     with db() as c:
@@ -2925,7 +3638,15 @@ def main():
     for iid in stuck:  # restart uprostřed zpracování → pokračuj
         log.info("faktura %s: navazuji po restartu", iid)
         bg(process, iid)
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    with ThreadingHTTPServer(("0.0.0.0", PORT), H) as server:
+        if CODE is not None and Path(__file__).absolute() == CODE / "current" / "app.py":
+            status = read_update_status()
+            if status.get("result") == "ok":
+                if status.get("version") == VERSION:
+                    update_step(VERSION, "start", f"ok, běží {VERSION}")
+                else:
+                    update_step(VERSION, "start", "verze neodpovídá poslední aktivaci", level=logging.WARNING)
+        server.serve_forever()
 
 
 if __name__ == "__main__":
@@ -2933,11 +3654,21 @@ if __name__ == "__main__":
         selftest()
         sys.exit()
     os.makedirs(DATA, exist_ok=True)
-    handlers = [logging.handlers.RotatingFileHandler(os.path.join(DATA, "app.log"), maxBytes=5_000_000,
-                                                     backupCount=5, encoding="utf-8"), logging.StreamHandler()]
+    handlers = [logging.StreamHandler()]
+    if not ("--migrate" in sys.argv and os.environ.get("NAKUPY_UPDATE_CHILD") == "1"):
+        handlers.append(logging.handlers.RotatingFileHandler(os.path.join(DATA, "app.log"), maxBytes=5_000_000,
+                                                             backupCount=5, encoding="utf-8"))
     for handler in handlers:
         handler.addFilter(request_id)
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, handlers=handlers)  # před init(): migrace se loguje
+    if "--boot" in sys.argv:
+        if CODE is None:
+            sys.exit("--boot vyžaduje NAKUPY_CODE")
+        try:
+            sys.exit(boot_update())
+        except Exception as exc:
+            update_step(VERSION, "boot", "selhalo", type(exc).__name__, logging.ERROR)
+            sys.exit(1)
     init()
     if "--migrate" in sys.argv:
         sys.exit()

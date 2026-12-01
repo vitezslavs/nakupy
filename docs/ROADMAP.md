@@ -13,7 +13,7 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 
 ## Co přijde
 
-- Automatické aktualizace s možností návratu k funkčnímu kódu.
+- Verze 1.4.0: aktualizace na vyžádání ve Správě v Dockeru s návratem k předchozímu kódu; ověření před vydáním zbývá.
 - Jednodušší obnova hesla správce z kontejneru. Do té doby je k dispozici [stávající příkaz](PROVOZ.md#obnova-hesla-správce).
 - Připomínání končících záruk i bez otevření aplikace.
 - Ruční přidání věci bez dokladu (např. dar nebo starší nákup); doklad půjde připojit později.
