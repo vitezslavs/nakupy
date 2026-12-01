@@ -4,6 +4,12 @@
 
 - Dokumentace přechodu do provozu: přenos a kontrola dat, síťové nastavení, hlídání, záloha a návrat.
 
+## 1.4.2 – 2026-12-01
+
+- Na mobilu se částky a data už nelámou, texty v razítkách se vejdou do kroužku a na ovládání se lépe klepá.
+- Konec záruky najdeš přímo v údajích o věci. Na kartě hned poznáš, jestli je věc v reklamaci, rozbitá, prodaná nebo vyřazená.
+- Když se nepodaří nahrát nebo přečíst doklad, Nákupy srozumitelně poradí, co zkusit dál. Ve Správě je přehlednější stav aplikace i aktualizací.
+
 ## 1.4.1 – 2026-12-01
 
 - `--admin EMAIL` obnoví heslo existujícího aktivního správce, odhlásí všechny jeho relace a zapíše výsledek do logu bez hesla.

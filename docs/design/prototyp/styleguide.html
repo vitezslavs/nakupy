@@ -41,15 +41,20 @@
   <section class="sekce"><h2>Tlačítka</h2>
     <div class="ukazka"><button class="btn btn-hlavni">Nahrát doklad</button><button class="btn">Obyčejné</button>
       <button class="btn btn-tichy">Tiché (odkaz)</button><button class="btn btn-nebezpecne">Smazat</button><button class="btn btn-mala">Malé</button></div>
-    <p class="mute">Na stránce je nejvýš jedno rajčatové tlačítko. Všechna tlačítka mají aspoň 48 px na výšku a při stisku „klesnou“.</p>
+    <p class="mute">Hlavní tlačítko má aspoň 48 px, ostatní ovládání na mobilu aspoň 44 px. Tlačítka při stisku „klesnou“.</p>
   </section>
 
   <section class="sekce"><h2>Formulář</h2>
-    <div class="karta" style="max-width:560px">
+    <div class="karta karta-sprava">
       <div class="pole"><label for="a">Název věci</label><input id="a" placeholder="např. Pračka Bosch"><small>Nápověda pod polem, normální větou.</small></div>
       <label class="zatrzitko"><input type="checkbox" checked> Přepočítat konec záruky podle data nákupu</label>
       <div class="ukazka"><div class="segment" role="radiogroup" aria-label="Ukázka"><label><input type="radio" name="s" checked><span>Vše</span></label><label><input type="radio" name="s"><span>Jana</span></label><label><input type="radio" name="s"><span>Petr</span></label></div></div>
       <label class="hledat"><span class="vh">Hledat</span><input placeholder="Hledej věc, značku nebo obchod…"></label>
+      <dl class="fakta"><div><dt>Databáze</dt><dd><span class="r-ok">✓ v pořádku</span></dd></div></dl>
+      <form class="radek-form">
+        <input aria-label="Jméno" value="Babička Květoslava Novotná">
+        <button class="btn btn-mala" type="button">Přejmenovat</button>
+      </form>
     </div>
   </section>
 
@@ -62,7 +67,7 @@
     </div>
     <div class="ukazka" style="gap:40px;padding:20px 10px">
       <div class="razitko z-plati"><small>Záruka do</small><b>15. 9. 2028</b><span>ještě 21 měsíců</span></div>
-      <div class="razitko z-konci"><small>Záruka do</small><b>2. 1. 2027</b><span>ještě 34 dní</span></div>
+      <div class="razitko z-konci"><small>Záruka do</small><b>21. 12. 2026</b><span>končí za 20 dní</span></div>
       <div class="razitko z-po"><small>Záruka</small><b>skončila</b><span>8. 11. 2025</span></div>
       <div class="razitko z-nevim"><small>Záruka</small><b>neznámá</b><span>doplň ručně</span></div>
     </div>
@@ -73,7 +78,14 @@
     <div class="razitko r-chyba" role="img" aria-label="ROZBITÉ"><b>ROZBITÉ</b></div>
     <div class="razitko z-po" role="img" aria-label="PRODÁNO"><b>PRODÁNO</b></div>
     <div class="razitko z-po" role="img" aria-label="VYŘAZENO"><b>VYŘAZENO</b></div>
-  </div><p class="mute">Vyřízená reklamace a opravená věc znovu ukazují razítko záruky.</p></section>
+  </div><p class="mute">Vyřízená reklamace a opravená věc znovu ukazují razítko záruky.</p>
+    <div class="ukazka">
+      <article class="visacka"><div class="visacka-foto"><div class="razitko r-ceka"><b>V REKLAMACI</b></div></div>
+        <div class="visacka-telo"><h3>Domácí mixér</h3><div class="stav-veci r-ceka">V reklamaci od 1. 12. 2026</div></div>
+      </article>
+      <article class="uctenka"><p class="stav-veci r-ceka">Už je v šuplíku</p><div class="razitko r-ceka"><b>Už je<br>v šuplíku</b></div></article>
+    </div>
+  </section>
 
   <section class="sekce"><h2>Štítky a zprávy</h2>
     <div class="stitky"><span class="stitek">Nové</span><span class="stitek kat" style="--kat:#DCE6EE">💻 Elektronika</span><span class="stitek kat" style="--kat:#FBE6C2">🧸 Hračky a děti</span></div>

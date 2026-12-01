@@ -82,7 +82,8 @@ Google Fonts přímo z prohlížeče **ne** (Referer s doménou, viz rozcestník
 | **Atkinson Hyperlegible Next** (`--f-text`) | veškerý text a ovládání | navržené pro slabozraké: rozliší Il1 / 0O. Klíčové pro méně zkušené uživatele |
 | **JetBrains Mono** (`--f-mono`) | účtenky, čísla dokladů, razítka, log | „pokladní“ písmo |
 
-Velikosti: `h1` clamp 30–44 px, `h2` 22–28 px, text 17 px, vedlejší 15 px, nic menšího než 13 px (jen počty v záložkách).
+Velikosti: `h1` clamp 30–44 px, `h2` 22–28 px, text 17 px, vedlejší 15 px, nejméně 13 px.
+Výjimka: razítko na kartě a účtence může mít 11–12 px, pokud je stejná informace i v běžném textu ≥ 15 px na téže stránce.
 
 ## 5. Komponenty
 
@@ -94,6 +95,7 @@ Všechny jsou živě v `prototyp/styleguide.html`. Markup kopíruj z prototypu, 
   ve švestkové, vede na Účet správce). Bez přihlášení vpravo nic není.
 - **`.spodni`**: jen mobil (< 760 px), pevná dole: `Věci · Doklady · [+ Nahrát] · Hledat · ⚙️ Správa`.
   Prostřední „+“ je velký rajčatový knoflík vystouplý nad lištu. `body` má kvůli ní `padding-bottom:88px`.
+  „Hledat“ vede přímo na pole hledání a předá mu fokus.
 - `main` max 1180 px. Sekce `.sekce` (mezera 36 px), hlavička sekce `.sekce-hlava` (nadpis vlevo, akce vpravo).
 
 ### Šuplík `.supl` (nahrání)
@@ -108,11 +110,11 @@ File input je `.vh` (skrytý, ale fokusovatelný) uvnitř `label.btn`, tlačítk
 ### Fronta a tiskárna `.tiskarna`
 Řádek ve frontě: vlevo animovaná tiskárna (papír vyjíždí), vpravo název souboru + „Čtu doklad… obvykle 1–3 minuty,
 stránka se sama obnoví.“ Chyba = `.tiskarna.chyba` (cihlové pozadí, papír stojí nakřivo), lidský důvod
-a co dělat dál + `Zkusit znovu`. Kontejner `.fronta` má `aria-live="polite"`.
+a co dělat dál + „Přečíst znovu“ a „Otevřít doklad“. Kontejner `.fronta` má `aria-live="polite"`.
 
 ### Přehled `.prehled`
 Dvě velká čísla (počet věcí, celková hodnota) + žlutý proužek `a.pozor` „N záruk končí do 2 měsíců →“ (odkaz na
-filtr). Proužek se ukazuje **jen když N > 0**. Data jsou v DB (count/sum/`warranty_end`), nová logika je jeden SQL dotaz.
+filtr). Proužek se ukazuje **jen když N > 0**. Celková hodnota je v celých korunách; pod 560 px je jedna dlaždice na řádek.
 
 ### Visačka `.visacka` (karta věci)
 Dlaždice fotky `.visacka-foto` (pozadí `--kat`, foto `object-fit:contain` + `mix-blend-mode:multiply`, aby bílé pozadí
@@ -137,7 +139,8 @@ Hranici 60 dní už používá `warranty_badge()` v `app.py`, drž ji.
 
 **Život věci:** poslední událost podle data a id nahrazuje razítko záruky: `V REKLAMACI` (`r-ceka`),
 `ROZBITÉ` (`r-chyba`), `PRODÁNO` a `VYŘAZENO` (`z-po`, `--vybledle`). Vždy `.razitko`, `role="img"` a
-`aria-label`. Na visačce malé razítko přes fotku; `.vyrazena` má fotku v odstínech šedi. Po `vyrizeno` /
+`aria-label`. Na visačce malé razítko přes fotku doplňuje textový řádek se stavem a datem. `.vyrazena` má
+fotku v odstínech šedi a nemá osu záruky. Po `vyrizeno` /
 `opravene` se vrací záruka. Vyřazené jsou jen v poslední záložce „Vyřazené N“ (pokud N > 0).
 Detail má osu `.udalosti` „Co se s věcí dělo“, datum, poznámku, osobu a formuláře v `<details>`.
 Reklamační list je HTML s `print()`, tisk skryje lišty a jeho tlačítka; do prototypu se list nepřidává.
@@ -151,7 +154,8 @@ Seznam dokladů = mřížka `.uctenky`.
 ### Detail věci `.detail`
 Vlevo `.polaroid` (od 900 px lepkavý) s razítkem záruky, vpravo: štítky, `h1`, popis `.vyrazne`, odkaz na produkt,
 **kontextová rada** (`.zprava.info`, když záruka končí: „reklamuj nejpozději …, doklad máš níž“), list faktů `.fakta`
-(`<dl>`, popisek vlevo, hodnota tučně vpravo, cena velká), akce (hlavní = „Ukázat doklad“), úprava v `<details class="uprava">`
+(`<dl>`, popisek vlevo, hodnota tučně vpravo, cena velká, záruka hned za „Koupeno“), akce (hlavní = „Ukázat doklad“),
+události a opravy v jedné skupině `<details>` pod „Co se s věcí stalo?“
 a úplně dole oddělená `.nebezpecne-zona` se `Smazat věc` + vysvětlením, co se stane.
 Vlastní fotka a „Zkusit fotku dohledat znovu“ jsou v `.detail-foto`: na mobilu až na konci stránky, na desktopu pod polaroidem.
 File input má styl přes `::file-selector-button` (pilulka jako `.btn`).
@@ -171,9 +175,10 @@ Jen pro správce (věci a doklady přihlášení nepotřebují). Jediný formul�
 tlačítko „Otevřít Správu“, pod ním odkaz „← Zpět na věci“. Bez spodní lišty.
 
 ### Správa a Provoz
-Osoby („Kdo nahrává doklady“) jsou `.karta` pod sebou s akcemi v `.akce` (na 375 px se zalomí; tabulka se tam nevešla),
-kategorie jsou v `.tabulka`, log `.log` je tmavý (inkoust) s monospace. Správa je pro technického
-správce, ale stejné tokeny, tlačítka a zprávy.
+Osoby („Kdo nahrává doklady“) jsou `.karta` pod sebou: přejmenování, heslo správce a ostatní tlačítka v `.akce`.
+Pole s tlačítkem patří do `.radek-form`: šířku dostane pole, celé tlačítko se podle potřeby přesune na další řádek.
+Kategorie jsou v `.tabulka`, dvojice popisek → hodnota v `.fakta`. Stav ukazuje znak, slovo i barvu
+(`.r-ok` / `.r-chyba`). Záznam `.log` je tmavý (inkoust) s monospace.
 
 ## 6. Pohyb
 
@@ -185,16 +190,20 @@ tiskárna (2,4 s smyčka, jen když se opravdu čte). `prefers-reduced-motion` v
 - Tykáme, krátké věty, slovesa: „Vhoď“, „Vyfoť“, „Vyber, kdo nahrává“. Aplikace mluví v 1. osobě jako pomocník:
   „Čtu doklad“, „Záruku jsem nenašel“.
 - **Slovník:** doklad (= faktura i účtenka) · věc · záruka · rodina (= všichni, všechno je společné) · šuplík (= celá evidence).
-  Nikdy: upload, LLM, AI, položka faktury, invoice, pending, error, sdílení s ID.
-- Čísla: `18 490 Kč` (mezera jako oddělovač tisíců, bez „,00“), data `2. 1. 2027`, relativně „včera“, „dnes 17:42“.
+  Nikdy: upload, LLM, AI, položka faktury, invoice, pending, error, endpoint, krok, svazek, „Neplatný vstup“, sdílení s ID.
+  Název Foundry patří jen do Správy; místo `$` piš „0,07 USD“. Technické podrobnosti patří do záznamu událostí.
+- Čísla: `18 490 Kč` (nedělitelné mezery mezi tisíci a jednotkou), data `2. 1. 2027`, relativně „včera“, „dnes 17:42“.
 - Doba záruky lidsky: < 60 dní „za N dní“, jinak „N měsíců“ / „1 rok a 3 měsíce“ / „2 roky“.
 - Chyba = co se stalo + co udělat: „Doklad je rozmazaný nebo to není faktura. Zkus ho vyfotit znovu a ostřeji.“
 - Mazání vždy říká důsledek: „Doklad zůstane, smaže se jen tahle věc.“
 
 ## 8. Přístupnost (minimum, neslevovat)
 
-Kontrast textu ≥ 4,5 : 1 (tabulka §3), fokus = 3px petrolejový obrys všude, ovládání ≥ 48 px, stav nikdy jen barvou,
+Kontrast textu ≥ 4,5 : 1 (tabulka §3), fokus = 3px petrolejový obrys všude, hlavní akce ≥ 48 px, stav nikdy jen barvou,
 `lang="cs"`, `label` u každého pole, dekorace `aria-hidden`, razítko má `role="img"` + `aria-label`, fronta `aria-live`.
+Pod 760 px mají hlavní ovládací prvky alespoň 44 px a odstup alespoň 8 px mimo společné přepínače a lišty.
+Logo a účet mají větší dotykovou plochu bez zvětšení ikony. Odkazy v souvislém textu mají výjimku podle WCAG 2.5.8;
+řádky účtenek s odkazy mají alespoň 32 px.
 
 ## 9. Co je v prototypu záměrně jinak než v dnešním `app.py`
 
@@ -253,3 +262,14 @@ commitu jako kód a CSS. Reklamační list do prototypu nepatří.
 | 2026-11-29 | v1.1: nasazeno do `app.py`. Zaškrtávátko „rodina“ před tlačítky šuplíku, `.detail-foto`, styl file inputu, `.segment a` (odkazy), barvy řádků `.log`, opravy přetečení na 375 px (`min-width:0`, razítko u polaroidu) |
 | 2026-11-29 | razítko „Už je v šuplíku“ (hořčicové `r-ceka`) pro duplicitní doklad, bez nové barvy |
 | 2026-11-29 | v1.2 bez přihlášení: v šuplíku „Kdo doklad nahrává?“ (`.segment`) místo „Ukázat věci i rodině“, filtr kdo nahrál, jméno v metě karty i na účtence, štítek „Rodina“ pryč, `.ja` jen u správce, ve spodní liště Správa místo Účtu, přihlášení = jen Správa, osoby ve Správě jako karty. CSS: `.segment` se zalamuje (`flex-wrap`, rádius `--r-l`), `.supl .segment` na střed |
+| 2026-12-01 | v1.4.2: nedělitelné údaje, čitelná razítka i běžný text, kotvy pod lištou, prostor pro dotyk a přehlednější Správa a chybové stránky. |
+
+## 12. Kontrolní seznam před odevzdáním UI
+
+- [ ] Částky, data a počty s jednotkami se nelámou (`money()`, `cz_date()`, `pl()`); atributy formulářů a `datetime` zůstávají ISO.
+- [ ] Nejdelší reálný obsah se vejde i na úzkém mobilu. Text razítka nepřesáhne vnitřní kroužek a je také v běžném textu.
+- [ ] Kotvy končí alespoň 12 px pod horní lištou. Hledání předá fokus do pole.
+- [ ] Pod 760 px ověř 44/48 px a odstupy, skutečný zásah loga i ikony účtu, 32 px pro odkazy na účtence.
+- [ ] Použij `.fakta` a `.radek-form`, žádné šířky ani barvy v inline stylu. Každé mazání potvrď s popisem důsledku.
+- [ ] Připrav fiktivní data přes `test/vzorek.py`, spusť `test/shots.py --sample` na izolovaném náhledu v 320, 375, 768 a 1440 px a prohlédni snímky.
+- [ ] Obnov snímky prototypu přes `python3 docs/design/shots.py`; DESIGN, CSS, prototyp a snímky patří do stejného commitu.
