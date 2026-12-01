@@ -10,11 +10,11 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 - Historie věcí, vyřazený inventář a tisk reklamačního listu.
 - Spuštění v Dockeru, založení správce a nastavení Foundry v prohlížeči, kontrola zdraví a provozní logy.
 - ✅ Nasazeno ve verzi 1.3.0: číslované verze, migrace s ověřenou zálohou a denní strop čtení.
+- Verze 1.4.1: [obnova hesla správce z terminálu](PROVOZ.md#obnova-hesla-správce) včetně odhlášení jeho relací.
 
 ## Co přijde
 
 - Verze 1.4.0: aktualizace na vyžádání ve Správě v Dockeru s návratem k předchozímu kódu; ověření před vydáním zbývá.
-- Jednodušší obnova hesla správce z kontejneru. Do té doby je k dispozici [stávající příkaz](PROVOZ.md#obnova-hesla-správce).
 - Připomínání končících záruk i bez otevření aplikace.
 - Ruční přidání věci bez dokladu (např. dar nebo starší nákup); doklad půjde připojit později.
 - Pohodlnější příjem dokladů: přeposlání faktury e-mailem, více fotek jako jeden doklad a podpora HEIC. Dnes lze pro vícestránkový doklad použít PDF.

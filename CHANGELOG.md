@@ -1,5 +1,11 @@
 # Změny v Nákupích
 
+## 1.4.1 – 2026-12-01
+
+- `--admin EMAIL` obnoví heslo existujícího aktivního správce, odhlásí všechny jeho relace a zapíše výsledek do logu bez hesla.
+- `--admin` už nebere jméno ani nezakládá správce. Proměnná `NAKUPY_ADMIN_PASSWORD` je zrušená; nové heslo zadáš dvakrát do skryté výzvy.
+- Přihlášení nevytvoří relaci, pokud se mezitím změnilo ověřované heslo nebo účet už není aktivním správcem.
+
 ## 1.4.0 – 2026-11-30
 
 - Správce v Dockeru může zkontrolovat nové vydání na GitHubu, ověřený archiv použít k aktualizaci a vrátit předchozí kód bez obnovy databáze.

@@ -2,7 +2,7 @@
 """Nákupy – rodinná evidence koupených věcí z nahraných faktur a účtenek.
 
   python3 app.py                         web na :8098 (NAKUPY_PORT)
-  python3 app.py --admin EMAIL "Jméno"   založí / obnoví správce (heslo se zeptá)
+  python3 app.py --admin EMAIL            obnoví heslo aktivního správce a odhlásí jeho relace
   python3 app.py --selftest
   python3 app.py --migrate                 připraví schéma bez spuštění webu
 Přístup (v1.2): věci a doklady jsou společné a bez přihlášení (jen LAN + VPN); při nahrání se vybere osoba.
@@ -48,7 +48,7 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
 CODE = Path(os.environ["NAKUPY_CODE"]).absolute() if os.environ.get("NAKUPY_CODE") else None
@@ -111,8 +111,11 @@ STARTED = dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 # ---------- DB ----------
 
-def db():
-    c = sqlite3.connect(db_path(), timeout=30)
+def db(existing=False):
+    path = db_path()
+    if existing:
+        path = Path(path).absolute().as_uri() + "?mode=rw"
+    c = sqlite3.connect(path, uri=existing, timeout=30)
     c.row_factory = sqlite3.Row
     c.execute("pragma foreign_keys=on")
     return c
@@ -727,6 +730,43 @@ def set_admin(email, name, pw, connection=None):
         return c.execute("insert into users(email, name, pw, is_admin, created) values(?,?,?,1,?) "
                          "on conflict(email) do update set pw=excluded.pw, is_admin=1, active=1, name=excluded.name "
                          "returning id", (email, name.strip(), hashed, now())).fetchone()[0]
+
+
+def reset_admin(email):
+    email = email.strip().lower()
+    eligible = "active=1 and is_admin=1 and pw is not null"
+    with contextlib.closing(db(existing=True)) as c:
+        row = c.execute(f"select id from users where email=? and {eligible}", (email,)).fetchone()
+        if row:
+            uid = row["id"]
+            try:
+                pw = getpass.getpass("Nové heslo: ")
+                repeated = getpass.getpass("Znovu: ")
+            except (EOFError, KeyboardInterrupt):
+                log.warning("obnova hesla: zadání hesla přerušeno")
+                return 1
+            if pw != repeated:
+                log.warning("obnova hesla: neshoda hesel")
+                return 1
+            if len(pw) < 8:
+                log.warning("obnova hesla: krátké heslo, minimum je 8 znaků")
+                return 1
+            _, hashed = admin_creds(email, pw)
+            # Nečekat na heslo se zámkem; stav účtu znovu ověřit při zápisu.
+            with c:
+                updated = c.execute(f"update users set pw=? where id=? and email=? and {eligible}",
+                                    (hashed, uid, email)).rowcount
+                if updated:
+                    count = c.execute("delete from sessions where user_id=?", (uid,)).rowcount
+            if updated:
+                log.info("obnova hesla: správce %s příkazem, odhlášeno %s relací", uid, count)
+                print(f"Heslo správce {email} změněno, odhlášeno {count} relací.")
+                return 0
+        log.warning("obnova hesla: neznámý nebo neaktivní e-mail")
+        emails = ", ".join(r[0] for r in c.execute(
+            f"select email from users where {eligible} and email is not null order by email"))
+        print(f"Aktivní správce s tímto e-mailem neexistuje. Aktivní správci: {emails or '—'}", file=sys.stderr)
+        return 1
 
 # ---------- duplicity: stejný soubor / stejný doklad v jiném formátu ----------
 
@@ -2310,9 +2350,18 @@ class H(BaseHTTPRequestHandler):
                           (form.get("email", "").strip().lower(),)).fetchone()
             if u and check_pw(form.get("pw", ""), u["pw"]):
                 days = REMEMBER_DAYS if form.get("zapamatovat") else SESSION_DAYS
-                log.info("přihlášení: správce %s z %s%s", u["id"], ip, ", trvalé" if form.get("zapamatovat") else "")
-                headers = [self.cookie(new_session(c, u["id"], days),
-                                       days * 86400 if form.get("zapamatovat") else None)]
+                token = secrets.token_urlsafe(32)
+                exp = (dt.datetime.now() + dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+                inserted = c.execute(
+                    "insert into sessions select ?,?,? where exists "
+                    "(select 1 from users where id=? and pw=? and active=1 and is_admin=1)",
+                    (tok_hash(token), u["id"], exp, u["id"], u["pw"])).rowcount
+                if inserted == 0:
+                    log.warning("přihlášení: účet se změnil během ověření, správce %s", u["id"])
+                else:
+                    c.execute("delete from sessions where expires<?", (now(),))
+                    log.info("přihlášení: správce %s z %s%s", u["id"], ip, ", trvalé" if form.get("zapamatovat") else "")
+                    headers = [self.cookie(token, days * 86400 if form.get("zapamatovat") else None)]
         if headers:
             return self.send(303, loc="/admin", headers=headers)
         FAILS[ip].append(time.time())
@@ -2792,7 +2841,72 @@ def selftest():
     selftest_schema()
     selftest_llm_limits()
     selftest_updater()
+    selftest_reset_admin()
     print("selftest OK")
+
+
+def selftest_reset_admin():
+    import io
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as scratch, patch.object(sys.modules[__name__], "DATA", scratch):
+        missing = Path(scratch, "missing")
+        for data, args, code, message in (
+            (scratch, [], 2, "Použití: python3 app.py --admin EMAIL"),
+            (scratch, ["a@example.com", "A"], 2, "Použití: python3 app.py --admin EMAIL"),
+            (missing, ["a@example.com"], 1, f"Databáze nenalezena: {missing / 'nakupy.db'}"),
+        ):
+            run = subprocess.run([sys.executable, __file__, "--admin", *args], capture_output=True, text=True,
+                                 env={"NAKUPY_DATA": str(data), "FOUNDRY_ENV_FILE": os.devnull}, timeout=10)
+            assert (run.returncode, run.stdout, run.stderr.strip()) == (code, "", message)
+            assert not list(Path(scratch).iterdir())
+
+        init()
+        old_pw, new_pw, short_pw = "test-stare-heslo", "test-nove-heslo", "kratke"
+        with db() as c:
+            a = set_admin("a@example.com", "A", old_pw, c)
+            b = set_admin("b@example.com", "B", old_pw, c)
+            disabled = set_admin("c@example.com", "C", old_pw, c)
+            c.execute("update users set active=0 where id=?", (disabled,))
+            for uid in (a, a, b):
+                new_session(c, uid)
+            original = c.execute("select * from users order by id").fetchall()
+            sessions = c.execute("select user_id from sessions order by user_id").fetchall()
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        logfile = Path(scratch, "app.log")
+        test_log = logging.Logger("reset-test", level=logging.INFO)
+        with contextlib.closing(logging.FileHandler(logfile, encoding="utf-8")) as handler, \
+                patch.object(sys.modules[__name__], "log", test_log), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            test_log.addHandler(handler)
+            for email, passwords in (("typo@example.com", ()), ("c@example.com", ()),
+                                     ("a@example.com", (old_pw, new_pw)), ("a@example.com", (short_pw, short_pw))):
+                with patch.object(getpass, "getpass", side_effect=passwords) as get_pw:
+                    assert reset_admin(email) == 1
+                    assert get_pw.call_count == len(passwords)
+                with db() as c:
+                    assert c.execute("select * from users order by id").fetchall() == original
+                    assert c.execute("select user_id from sessions order by user_id").fetchall() == sessions
+            with patch.object(getpass, "getpass", side_effect=(new_pw, new_pw)) as get_pw:
+                assert reset_admin(" A@EXAMPLE.COM ") == 0
+                assert get_pw.call_count == 2
+        assert stdout.getvalue().strip() == "Heslo správce a@example.com změněno, odhlášeno 2 relací."
+        assert "Aktivní správci: a@example.com, b@example.com" in stderr.getvalue()
+        with db() as c:
+            users = c.execute("select * from users order by id").fetchall()
+            hashed = users[0]["pw"]
+            assert check_pw(new_pw, hashed) and not check_pw(old_pw, hashed)
+            assert {**dict(users[0]), "pw": original[0]["pw"]} == dict(original[0])
+            assert users[1:] == original[1:]
+            assert [r[0] for r in c.execute("select user_id from sessions")] == [b]
+        messages = logfile.read_text(encoding="utf-8")
+        for message in ("neznámý nebo neaktivní e-mail", "neshoda hesel", "krátké heslo",
+                        f"správce {a} příkazem, odhlášeno 2 relací"):
+            assert f"obnova hesla: {message}" in messages
+        for secret in (old_pw, new_pw, short_pw, original[0]["pw"], hashed):
+            assert secret not in messages + stdout.getvalue() + stderr.getvalue()
+        assert "typo@example.com" not in messages
 
 
 def selftest_http(person, item, inv):
@@ -2859,7 +2973,26 @@ def selftest_http(person, item, inv):
         assert s == 400 and f"osoba={person};" in h["Set-Cookie"] and count("select count(*) from invoices") == n
         assert f'value="{person}" checked' in req("/", cookie=f"osoba={person}")[2]
         assert req("/prihlasit", {"email": "b@x", "pw": "cokoli"})[0] == 401
-        s, h, _ = req("/prihlasit", {"email": "a@x", "pw": "heslo-spravce"})
+        uid = count("select id from users where email='a@x'")
+        real_check_pw = check_pw
+        new_pw = "obnovene-heslo"
+
+        def verify_during_reset(pw, stored):
+            assert real_check_pw(pw, stored)
+            # Účet je načtený a staré heslo ověřené; reset zapíše změnu před INSERT relace.
+            with contextlib.closing(db()) as c, c:
+                c.execute("update users set pw=? where id=?", (hash_pw(new_pw), uid))
+                c.execute("delete from sessions where user_id=?", (uid,))
+            return True
+
+        failures = len(FAILS["127.0.0.1"])
+        with patch.object(sys.modules[__name__], "check_pw", side_effect=verify_during_reset) as verify:
+            s, h, _ = req("/prihlasit", {"email": "a@x", "pw": "heslo-spravce"})
+        verify.assert_called_once()
+        assert s == 401 and "Set-Cookie" not in h
+        assert len(FAILS["127.0.0.1"]) == failures + 1
+        assert count("select count(*) from sessions where user_id=?", uid) == 0
+        s, h, _ = req("/prihlasit", {"email": "a@x", "pw": new_pw})
         assert s == 303 and h["Location"] == "/admin"
         ck = h["Set-Cookie"].split(";")[0]
         with db() as c:
@@ -3650,10 +3783,18 @@ def main():
 
 
 if __name__ == "__main__":
-    if "--selftest" in sys.argv:
+    admin = "--admin" in sys.argv[1:]
+    if admin:
+        if len(sys.argv) != 3 or sys.argv[1] != "--admin" or not sys.argv[2].strip():
+            print("Použití: python3 app.py --admin EMAIL", file=sys.stderr)
+            sys.exit(2)
+        if not os.path.isfile(db_path()):
+            sys.exit(f"Databáze nenalezena: {db_path()}")
+    elif "--selftest" in sys.argv:
         selftest()
         sys.exit()
-    os.makedirs(DATA, exist_ok=True)
+    else:
+        os.makedirs(DATA, exist_ok=True)
     handlers = [logging.StreamHandler()]
     if not ("--migrate" in sys.argv and os.environ.get("NAKUPY_UPDATE_CHILD") == "1"):
         handlers.append(logging.handlers.RotatingFileHandler(os.path.join(DATA, "app.log"), maxBytes=5_000_000,
@@ -3661,6 +3802,12 @@ if __name__ == "__main__":
     for handler in handlers:
         handler.addFilter(request_id)
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, handlers=handlers)  # před init(): migrace se loguje
+    if admin:
+        try:
+            sys.exit(reset_admin(sys.argv[2]))
+        except sqlite3.Error:
+            log.error("obnova hesla: přístup k databázi selhal")
+            sys.exit(1)
     if "--boot" in sys.argv:
         if CODE is None:
             sys.exit("--boot vyžaduje NAKUPY_CODE")
@@ -3671,13 +3818,5 @@ if __name__ == "__main__":
             sys.exit(1)
     init()
     if "--migrate" in sys.argv:
-        sys.exit()
-    if "--admin" in sys.argv:
-        _, _, email, name = sys.argv[:4]
-        pw = os.environ.get("NAKUPY_ADMIN_PASSWORD") or getpass.getpass("Heslo správce (min. 8 znaků): ")
-        if len(pw) < 8:
-            sys.exit("Heslo musí mít aspoň 8 znaků")
-        set_admin(email, name, pw)
-        print(f"Správce {email} připraven.")
         sys.exit()
     main()

@@ -19,7 +19,6 @@ Instalace a první spuštění jsou v [README](../README.md). Aplikaci zpřístu
 | `NAKUPY_MODEL_IMG` | `gpt-6-luna` | Název nasazeného modelu pro hledání fotek. |
 | `NAKUPY_DAILY_USD` | `5` | Denní strop odhadovaných nákladů v USD; nezáporné konečné číslo s desetinnou tečkou. `0` blokuje placená volání. |
 | `NAKUPY_FOUNDRY_OK` | prázdné | Interní údaj o čase ověření; zapisuje jej Správa, nenastavuj jej ručně. |
-| `NAKUPY_ADMIN_PASSWORD` | prázdné | Volitelný vstup pro existující příkaz `--admin`; bezpečnější je zadat heslo interaktivně. |
 | `PYTHONUNBUFFERED` | `1` v obrazu | Nastavení Pythonu pro okamžitý zápis na výstup kontejneru. |
 
 Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](../.env.example). Pro každou hodnotu Foundry platí pořadí **neprázdná proměnná prostředí → `foundry.env` v datové složce → soubor z `FOUNDRY_ENV_FILE` → výchozí hodnota**. Je-li některá hodnota Foundry z prostředí, formulář nelze použít ke změně nastavení. Nastavení uložené ve Správě je v `foundry.env` s právy `0600` a projeví se bez restartu.
@@ -73,14 +72,25 @@ Po třech pokusech o čtení už opakovaný start nepřečte rozpracovaný dokla
 
 ## Obnova hesla správce
 
-Na důvěryhodném terminálu u běžícího kontejneru použij **přesný e-mail a jméno existujícího správce** (jiným e-mailem by se vytvořil další správce). Zadej nové heslo do skryté výzvy; nejméně osm znaků. Prázdná hodnota proměnné v příkazu vynutí výzvu i v již nakonfigurovaném prostředí:
+Od verze 1.4.1 zadej e-mail existujícího aktivního správce a nové heslo (nejméně osm znaků) dvakrát do skrytých výzev na důvěryhodném terminálu. V Dockeru to může provést jen ten, kdo má shell na hostiteli s právem na Docker, a má tedy přístup k celé instalaci.
+
+V běžícím kontejneru:
 
 ```sh
-docker compose exec -e NAKUPY_ADMIN_PASSWORD= nakupy \
-  python app.py --admin spravce@example.com "Správce"
+docker compose exec nakupy python /data/code/current/app.py --admin spravce@example.com
 ```
 
-Při běhu bez Dockeru použij stejnou datovou složku jako služba: `NAKUPY_DATA=/cesta/k/datum NAKUPY_ADMIN_PASSWORD= python3 app.py --admin spravce@example.com "Správce"`. Příkaz změní heslo a skončí bez spuštění webu. Ověř nové přihlášení; příkaz existující relace neodhlašuje.
+Pokud kontejner neběží:
+
+```sh
+docker compose run --rm nakupy python /data/code/current/app.py --admin spravce@example.com
+```
+
+Použij cestu `/data/code/current/app.py` a ponech výchozí TTY pro skryté zadávání. Samotné `python app.py` spustí kód z obrazu, ne právě instalovanou verzi.
+
+Bez Dockeru použij stejnou datovou složku jako služba: `NAKUPY_DATA=/cesta/k/datum python3 app.py --admin spravce@example.com`.
+
+Příkaz neotevírá web ani nezakládá účet; po úspěchu odhlásí všechny relace daného správce. Případná blokace přihlášení po neúspěšných pokusech příkazem nezmizí a odezní nejpozději za 15 minut.
 
 ## Aktualizace
 
