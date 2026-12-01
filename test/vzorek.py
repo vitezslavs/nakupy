@@ -4,6 +4,7 @@ python3 test/vzorek.py <prázdná složka> --password-file <testovací soubor>
 Správce: ukazkovy-spravce-dlouhe-testovaci-adresy@example.test
 Druhý správce: druhy-spravce@example.test (stejné fiktivní heslo).
 Doklad 5 je pending: pro snímky ho obsluž přes app.H bez obnovy fronty v app.main().
+Přepínač --bez-fronty vynechá doklad 5, takže se po startu náhledu nic nečte.
 """
 import argparse
 from contextlib import closing
@@ -33,6 +34,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--password-file", required=True, type=Path)
+    parser.add_argument("--bez-fronty", action="store_true")
     args = parser.parse_args()
     target, pw_file = args.directory.resolve(), args.password_file.resolve()
     if target == ROOT or target.is_relative_to(ROOT) or ROOT.is_relative_to(target):
@@ -82,11 +84,15 @@ def main():
             (6, 4, "png", "ok", "CZK", "VZ-006", 1125000.26),
             (7, 5, "pdf", "ok", "CZK", "VZ-007", 0),
         ]
+        if args.bez_fronty:
+            invoices = [row for row in invoices if row[0] != 5]
         for iid, uid, ext, state, currency, number, total in invoices:
             asset = ROOT / "test" / ("faktura.pdf" if ext == "pdf" else "uctenka.png")
             file = f"vzorek-{iid}.{ext}"
             shutil.copyfile(asset, target / "faktury" / file)
             mime = "application/pdf" if ext == "pdf" else "image/png"
+            # Vzorkové doklady sdílejí totéž PDF; žádný nesmí blokovat jeho zkušební upload.
+            digest = hashlib.sha256(asset.read_bytes() + (f"vzorek-{iid}".encode() if ext == "pdf" else b"")).hexdigest()
             db.execute("""insert into invoices
                 (id,user_id,file,orig_name,mime,uploaded,state,error,merchant,number,
                  purchase_date,currency,total_vat,total_novat,model,usd,attempts,sha256)
@@ -96,8 +102,8 @@ def main():
                         merchant if state == "ok" else None, number,
                         day(-710 if iid == 1 else -30 - iid), currency,
                         total, round(total / 1.21, 2) if total is not None else None,
-                        "gpt-6.1-sol" if state == "ok" else None, 0.07 if state == "ok" else None,
-                        int(state != "pending"), hashlib.sha256(asset.read_bytes()).hexdigest()))
+                        "gpt-6.2-sol" if state == "ok" else None, 0.07 if state == "ok" else None,
+                        int(state != "pending"), digest))
 
         # id, doklad, osoba, název, cena, konec záruky (dny od dneška), kategorie
         items = [
@@ -126,7 +132,7 @@ def main():
                             [(3, -3, "reklamace"), (4, -2, "rozbite"), (5, -1, "prodane"),
                              (6, 0, "vyrazene"), (9, -6, "reklamace"), (9, -5, "vyrizeno"),
                              (9, -4, "rozbite"), (9, -3, "opravene")], 1)])
-    print(f"Vzorek připraven: {target} (7 dokladů, 10 věcí, 5 osob, 8 událostí)")
+    print(f"Vzorek připraven: {target} ({len(invoices)} dokladů, 10 věcí, 5 osob, 8 událostí)")
 
 
 if __name__ == "__main__":

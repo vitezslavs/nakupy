@@ -98,13 +98,14 @@ Zastav zápisy a odstav novou instanci. Pokud mezitím nepřijala nové doklady 
 | `FOUNDRY_ENV_FILE` | prázdné (doplňkový soubor se nečte); obraz používá `/dev/null` | Volitelná cesta k doplňkovému souboru s konfigurací Foundry. |
 | `AZURE_FOUNDRY_ENDPOINT` | prázdné | HTTPS endpoint Azure AI Foundry. |
 | `AZURE_FOUNDRY_KEY` | prázdné | Klíč k endpointu. Nezapisuj jej do Gitu ani do hlášení chyb. |
-| `NAKUPY_MODEL` | `gpt-6.2-sol` | Název nasazeného modelu pro čtení dokladů. |
-| `NAKUPY_MODEL_IMG` | `gpt-6.2-sol` | Název nasazeného modelu pro hledání fotek. |
+| `NAKUPY_MODEL` | `gpt-6.2-sol` | Čtení dokladů i hledání fotek; jen schválený model (dnes `gpt-6.2-sol`). |
 | `NAKUPY_DAILY_USD` | hodnota ze Správy (`strop.txt`), jinak `5` | Denní strop odhadovaných nákladů v USD (0–100). Je-li proměnná nastavena, má přednost a strop ve Správě nelze měnit. `0` blokuje placená volání. |
 | `NAKUPY_FOUNDRY_OK` | prázdné | Interní údaj o čase ověření; zapisuje jej Správa, nenastavuj jej ručně. |
 | `PYTHONUNBUFFERED` | `1` v obrazu | Nastavení Pythonu pro okamžitý zápis na výstup kontejneru. |
 
 Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](../.env.example). Pro každou hodnotu Foundry platí pořadí **neprázdná proměnná prostředí → `foundry.env` v datové složce → soubor z `FOUNDRY_ENV_FILE` → výchozí hodnota**. Je-li některá hodnota Foundry z prostředí, formulář nelze použít ke změně nastavení. Nastavení uložené ve Správě je v `foundry.env` s právy `0600` a projeví se bez restartu.
+
+Správa nabízí schválené modely nasazené ve Foundry pod stejným názvem. Nabídku načte při „Ověřit a uložit“; bez uložené nabídky zobrazí schválené modely a nasazení zvoleného modelu potvrdí ověřovacím voláním.
 
 ### Reverzní proxy
 
@@ -236,7 +237,7 @@ Ověř `/health`, úvodní stránku a log. Při běžném startu aplikace znovu 
 | Příznak | Co zkontrolovat |
 |---|---|
 | Klíč nesedí nebo Foundry není nastavené | Zkontroluj endpoint a klíč ze stejného prostředku Azure. Při HTTP 401 ověř, zda stará hodnota z prostředí nemá přednost před Správou. |
-| Model není nasazený | Při HTTP 404 ve fázi ověření modelu zkontroluj, zda jsou oba vybrané modely nasazené na daném endpointu pod očekávanými názvy. |
+| Model není nasazený | Při HTTP 404 ve fázi ověření modelu zkontroluj, zda je vybraný model nasazený na daném endpointu pod očekávaným názvem. |
 | Limit Foundry (`429`, `rate_limit_exceeded`) | Ověř kvótu a vytížení nasazení. Aplikace některé chyby opakuje sama; po odeznění limitu lze neúspěšný doklad zkusit přečíst znovu. |
 | Dochází místo | Ověř volné místo na svazku s daty (`df -h ./data`). Při méně než 1 GB hlásí `/health` varování. Uvolni místo bez mazání originálů a DB. |
 | `/health` vrací HTTP 503 | Podle `checks.db` a `checks.dirs` prověř připojení složky, práva uživatele kontejneru, existenci `faktury/` a `img/` nebo dočasný zámek SQLite; důvod hledej v logu. |

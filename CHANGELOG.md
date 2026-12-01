@@ -2,6 +2,12 @@
 
 ## Nevydáno
 
+## 1.4.5 – 2026-12-01
+
+- Ve Správě se volí jen jeden model, který čte doklady i hledá fotky. Nabízí se jen schválený model, který je ve službě Azure AI Foundry opravdu nasazený.
+- Jiný než schválený model aplikace nepoužije ani při nastavení v instalaci.
+- U proformy, zálohové faktury nebo potvrzení objednávky aplikace vysvětlí, proč doklad nepřečetla.
+- Proměnná `NAKUPY_MODEL_IMG` se už nepoužívá; fotky hledá model z `NAKUPY_MODEL`.
 - Dokumentace přechodu do provozu: přenos a kontrola dat, síťové nastavení, hlídání, záloha a návrat.
 
 ## 1.4.4 – 2026-12-01
