@@ -12,6 +12,7 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 - ✅ Nasazeno ve verzi 1.3.0: číslované verze, migrace s ověřenou zálohou a denní strop čtení.
 - Verze 1.4.1: [obnova hesla správce z terminálu](PROVOZ.md#obnova-hesla-správce) včetně odhlášení jeho relací.
 - F6: [návod k přechodu do provozu](PROVOZ.md#přechod-do-provozu) včetně přenosu dat, hlídání a návratu.
+- Verze 1.4.4: rychlejší čtení dokladů modelem GPT-6.2 Sol, spolehlivější dohledání fotek, přesnější odhad ceny a denní strop nastavitelný ve Správě.
 
 ## Co přijde
 
@@ -20,6 +21,7 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 - Ruční přidání věci bez dokladu (např. dar nebo starší nákup); doklad půjde připojit později.
 - Pohodlnější příjem dokladů: přeposlání faktury e-mailem, více fotek jako jeden doklad a podpora HEIC. Dnes lze pro vícestránkový doklad použít PDF.
 - Export soupisu věcí a dokladů například pro pojišťovnu.
+- Jedno nastavení modelu pro čtení i fotky; rozdělit znovu, jen když měření ukáže levnější model se stejnou úspěšností fotek.
 
 ## Vědomě ne
 
