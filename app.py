@@ -48,7 +48,7 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
 CODE = Path(os.environ["NAKUPY_CODE"]).absolute() if os.environ.get("NAKUPY_CODE") else None
@@ -64,11 +64,15 @@ UPDATE_MEMBERS_MAX = 10_000
 UPDATE_UNVERIFIED = ".nakupy-neovereno"
 PORT = int(os.environ.get("NAKUPY_PORT", "8098"))
 ENV_FILE = os.environ.get("FOUNDRY_ENV_FILE", "")
-MODEL = "gpt-6.1-sol"
-MODEL_IMG = "gpt-6-luna"  # druhé, levné dohledání fotky
-PRICE = {"gpt-6.1-sol": (2.0, 0.10, 10.0), "gpt-6.2-sol": (2.0, 0.10, 10.0),
-         "gpt-6-luna": (0.10, 0.01, 0.50)}  # USD / 1M in, cached, out
-SEARCH_USD = 0.01  # odhad, Azure cenu web_search nepublikuje
+MODEL = "gpt-6.2-sol"
+MODEL_IMG = "gpt-6.2-sol"
+# Azure Retail Prices API, swedencentral GlobalStandard, krátký kontext.
+# USD / 1M: vstup, z cache, zápis do cache, výstup.
+PRICE = {"gpt-6.1-sol": (2.0, 0.10, 2.5, 10.0), "gpt-6.2-sol": (2.0, 0.10, 2.5, 10.0),
+         "gpt-6-luna": (0.10, 0.01, 0.125, 0.50)}
+# Odhad: Microsoft Web IQ Web Transactions, 7 USD/1000 dotazů (Azure Retail Prices,
+# ověřeno ve vyúčtování 2026-11-29); účtuje se num_requests, ne počet web_search_call.
+SEARCH_USD = 0.007
 MAX_ATTEMPTS = 3
 UA = f"Nakupy/{VERSION} (soukroma rodinna evidence nakupu)"  # poctivě, žádné vydávání se za prohlížeč
 MAX_FILE = 20_000_000
@@ -936,16 +940,50 @@ PROMPT = """Jsi asistent rodinné evidence koupených věcí v České republice
 Do textových polí nepiš citace, odkazy ani poznámky o hledání. Když doklad není faktura ani účtenka, vrať prázdné items."""
 
 LLM_LOCK = threading.Lock()  # kontrola stropu, volání a zápis ceny musí proběhnout společně
+DAILY_LIMIT_ENV = "NAKUPY_DAILY_USD"
+DAILY_LIMIT_LOCK = threading.RLock()
+DAILY_LIMIT_WARNED = False
+
+
+def parse_daily_limit(value):
+    try:
+        limit = float(value.strip().replace(",", ".")) if isinstance(value, str) else None
+    except ValueError:
+        limit = None
+    if limit is None:
+        raise ValueError("není číslo")
+    if not math.isfinite(limit):
+        raise ValueError("není konečné číslo")
+    if not 0 <= limit <= 100:
+        raise ValueError("mimo rozsah")
+    return limit or 0.0
+
+
+def daily_limit_setting():
+    if DAILY_LIMIT_ENV in os.environ:
+        try:
+            return parse_daily_limit(os.environ[DAILY_LIMIT_ENV]), "env"
+        except ValueError:
+            raise ValueError("NAKUPY_DAILY_USD musí být konečné číslo od 0 do 100") from None
+    try:
+        with open(os.path.join(DATA, "strop.txt"), encoding="ascii") as f:
+            value = f.read(128)
+        if len(value) == 128 or "," in value:
+            raise ValueError
+        return parse_daily_limit(value), "gui"
+    except FileNotFoundError:
+        return 5.0, "default"
+    except (OSError, ValueError):
+        global DAILY_LIMIT_WARNED
+        with DAILY_LIMIT_LOCK:
+            if not DAILY_LIMIT_WARNED:
+                log.warning("denní strop: strop.txt je neplatný nebo nejde přečíst, placená volání jsou zastavená")
+                DAILY_LIMIT_WARNED = True
+        raise ValueError("Neplatný denní strop v strop.txt") from None
 
 
 def daily_limit():
-    try:
-        limit = float(os.environ.get("NAKUPY_DAILY_USD", "5"))
-        if not math.isfinite(limit) or limit < 0:
-            raise ValueError
-    except ValueError:
-        raise ValueError("NAKUPY_DAILY_USD musí být nezáporné konečné číslo") from None
-    return limit
+    return daily_limit_setting()[0]
 
 
 def daily_spend(c):
@@ -969,25 +1007,48 @@ def call(content, searches, fmt, name, model, iid):
             "tools": [{"type": "web_search"}], "max_tool_calls": searches, "reasoning": {"effort": "low"},
             "text": {"format": {"type": "json_schema", "name": name, "strict": True, "schema": fmt}}}
     config = settings()[0]
-    r = foundry("POST", "/responses", body, config=config)
-    deadline = time.time() + 1800
-    while r.get("status") in ("queued", "in_progress"):
-        if time.time() > deadline:
-            raise RuntimeError(f"timeout {r['id']}")
-        time.sleep(10)
-        r = foundry("GET", f"/responses/{r['id']}", config=config)
-    u = r.get("usage") or {}
-    cached = (u.get("input_tokens_details") or {}).get("cached_tokens", 0)
-    p_in, p_c, p_out = PRICE.get(model, (0, 0, 0))
-    usd = ((u.get("input_tokens", 0) - cached) * p_in + cached * p_c + u.get("output_tokens", 0) * p_out) / 1e6 \
-        + SEARCH_USD * sum(o.get("type") == "web_search_call" for o in r.get("output", []))
-    with db() as c:
-        c.execute("update invoices set usd=coalesce(usd,0)+? where id=?", (usd, iid))
-    if r.get("status") != "completed":
-        raise RuntimeError(f"{r.get('status')}: {r.get('error') or r.get('incomplete_details')}")
-    text = "".join(c.get("text", "") for o in r.get("output", []) if o.get("type") == "message"
+    total = 0
+    for attempt in range(2):
+        r = foundry("POST", "/responses", body, config=config)
+        deadline = time.time() + 1800
+        while r.get("status") in ("queued", "in_progress"):
+            if time.time() > deadline:
+                raise RuntimeError(f"timeout {r['id']}")
+            time.sleep(10)
+            r = foundry("GET", f"/responses/{r['id']}", config=config)
+        u, output = r.get("usage") or {}, r.get("output") or []
+        input_tokens, output_tokens = u.get("input_tokens", 0), u.get("output_tokens", 0)
+        details = u.get("input_tokens_details") or {}
+        cached, write = details.get("cached_tokens", 0), details.get("cache_write_tokens", 0)
+        p_in, p_c, p_write, p_out = PRICE.get(model, (0, 0, 0, 0))
+        web = (r.get("tool_usage") or {}).get("web_search") or {}
+        n = web["num_requests"] if "num_requests" in web else sum(o.get("type") == "web_search_call" for o in output)
+        usd = ((input_tokens - cached - write) * p_in + cached * p_c + write * p_write + output_tokens * p_out) / 1e6 \
+            + SEARCH_USD * n
+        with db() as c:
+            c.execute("update invoices set usd=coalesce(usd,0)+? where id=?", (usd, iid))
+        total += usd
+        log.info("LLM %s %s: %d vstupních (%d z cache, %d zápis) a %d výstupních tokenů, %d dotazů hledání, $%.9f",
+                 name, model, input_tokens, cached, write, output_tokens, n, usd)
+        status = r.get("status")
+        if status == "completed":
+            break
+        code = (r.get("error") or {}).get("code") if status == "failed" else None
+        if attempt == 0 and code in ("rate_limit_exceeded", "service_unavailable_error", "server_error"):
+            log.warning("LLM %s: přechodná chyba %s, doklad %s, zopakuji za 30 s", name, code, iid)
+            time.sleep(30)
+            with db() as c:
+                if limit := limit_hit(c, iid, "opakování", name):
+                    raise RuntimeError(limit)
+            continue
+        # Nepropagovat volný text z odpovědi služby do logu ani na doklad.
+        status = status if status in ("failed", "incomplete", "cancelled") else "neznámý stav"
+        detail = code if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", code) else "-"
+        key = config["AZURE_FOUNDRY_KEY"]
+        raise RuntimeError(f"{status}: {detail if not key or key not in detail else '-'}")
+    text = "".join(c.get("text", "") for o in output if o.get("type") == "message"
                    for c in o.get("content", []) if c.get("type") == "output_text")
-    return json.loads(text), usd
+    return json.loads(text), total
 
 
 def file_part(path, mime, name):
@@ -1194,39 +1255,40 @@ IMG_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["can
 
 
 def search_image(item_id, failed):
-    """Druhý pokus: cílené hledání fotky levným modelem, s vynecháním hostitelů, kteří odmítli."""
+    """Jedno cílené hledání fotky s vynecháním hostitelů, kteří odmítli."""
     with db() as c:
         i = c.execute("select name, manufacturer, model, invoice_id from items where id=?", (item_id,)).fetchone()
     if i is None:
         return None
+    if not any((i[key] or "").strip() for key in ("manufacturer", "model")):
+        log.info("obrázek %s: bez výrobce a modelu, hledání se přeskočí", item_id)
+        return None
     iid = i["invoice_id"]
     what = " ".join(filter(None, (i["name"], i["manufacturer"], i["model"])))
-    prompt = f"""Najdi fotku tohoto produktu: {what}
-Vrať 4–6 kandidátů. image_url = PŘÍMÝ odkaz na soubor obrázku (jpg/png/webp), který je opravdu na webu vidět,
-page_url = stránka s detailem produktu, kde ta fotka je. Musí to být fotka přesně tohoto produktu, ne logo ani banner.
-Hledej na různých webech: Wikimedia Commons, menší české a slovenské eshopy, distributoři, recenzní weby.
-Tyto weby stahování blokují, nepoužívej je: {", ".join(sorted(failed)) or "–"}, alza.cz, heureka.cz, apple.com."""
-    config = settings()[0]
+    blocked = (", ".join(sorted(failed)) or "–") + ", alza.cz, heureka.cz, apple.com"
+    prompt = f"""Najdi stránky, na kterých je fotka tohoto produktu: {what}
+Vrať 4–6 kandidátů z RŮZNÝCH webů. page_url = stránka s detailem přesně tohoto produktu (eshop, distributor, recenze,
+web výrobce mimo zakázané), image_url = přímý odkaz na fotku z té stránky jen tehdy, když ho ve výsledcích skutečně vidíš,
+jinak prázdný řetězec. Fotku si ze stránky stáhneme sami. Raději vrať víc stránek než žádnou.
+Tyto weby stahování blokují, nepoužívej je: {blocked}."""
+    model = settings()[0]["NAKUPY_MODEL_IMG"]
     step = f"fotka věci {item_id}"
-    for model in dict.fromkeys((config["NAKUPY_MODEL_IMG"], config["NAKUPY_MODEL"])):  # levný model, pak silnější
-        with LLM_LOCK:
-            with db() as c:
-                inv = c.execute("select attempts from invoices where id=?", (iid,)).fetchone()
-                if inv is None:
-                    return None
-                attempts = inv["attempts"]
-                if attempts > MAX_ATTEMPTS:
-                    log.warning("LLM %s: doklad %s, pokus %d, maximum %d, denní součet $%.3f, limit $%g",
-                                step, iid, attempts, MAX_ATTEMPTS, daily_spend(c), daily_limit())
-                    return None
-                if limit_hit(c, iid, attempts, step):
-                    return None
-            res, usd = call([{"type": "input_text", "text": prompt}], 6, IMG_SCHEMA, "fotka", model, iid)
-        cands = [(url_or_none(x["image_url"]), url_or_none(x["page_url"])) for x in res["candidates"]]
-        log.info("obrázek %s: hledání %s $%.3f, %d kandidátů", item_id, model, usd, len(cands))
-        if (name := save_image(item_id, [a for a, _ in cands], [b for _, b in cands], failed)):
-            return name
-    return None
+    with LLM_LOCK:
+        with db() as c:
+            inv = c.execute("select attempts from invoices where id=?", (iid,)).fetchone()
+            if inv is None:
+                return None
+            attempts = inv["attempts"]
+            if attempts > MAX_ATTEMPTS:
+                log.warning("LLM %s: doklad %s, pokus %d, maximum %d, denní součet $%.3f, limit $%g",
+                            step, iid, attempts, MAX_ATTEMPTS, daily_spend(c), daily_limit())
+                return None
+            if limit_hit(c, iid, attempts, step):
+                return None
+        res, usd = call([{"type": "input_text", "text": prompt}], 6, IMG_SCHEMA, "fotka", model, iid)
+    cands = [(url_or_none(x["image_url"]), url_or_none(x["page_url"])) for x in res["candidates"]]
+    log.info("obrázek %s: hledání %s $%.3f, %d kandidátů", item_id, model, usd, len(cands))
+    return save_image(item_id, [a for a, _ in cands], [b for _, b in cands], failed)
 
 
 def fill_image(item_id, image_urls, page_urls):
@@ -2014,7 +2076,7 @@ def admin_page(admin, msg="", msg_target="", foundry_msg="", update_offer=None, 
     endpoint, key = config["AZURE_FOUNDRY_ENDPOINT"], config["AZURE_FOUNDRY_KEY"]
     masked = ("••••" + (key[-4:] if len(key) > 4 else "")) if key else "–"
     labels = {"env": "nastaveno v instalaci (proměnné prostředí), tady se nemění", "gui": "nastaveno ve Správě",
-              "dev": "z vývojového souboru"}
+              "dev": "z vývojového souboru", "default": "výchozí"}
     configured = endpoint and key
     fields = (("Adresa služby", "AZURE_FOUNDRY_ENDPOINT"), ("Přístupový klíč", "AZURE_FOUNDRY_KEY"),
               ("Model pro čtení dokladů", "NAKUPY_MODEL"), ("Model pro hledání fotek", "NAKUPY_MODEL_IMG"))
@@ -2032,6 +2094,18 @@ def admin_page(admin, msg="", msg_target="", foundry_msg="", update_offer=None, 
         if k in sources:
             val += f' <span class="mute">({labels[sources[k]]})</span>'
         rows.append((label, val))
+    try:
+        limit, source = daily_limit_setting()
+        limit_value = money(limit, "USD")
+    except ValueError:
+        limit, source = None, "env" if DAILY_LIMIT_ENV in os.environ else "gui"
+        limit_value = '<span class="r-chyba">Neplatná hodnota, placené čtení i hledání jsou zastavené.</span>'
+    rows.append(("Denní strop", f'{limit_value} <span class="mute">({labels[source]})</span>'))
+    limit_editor = ""
+    if source != "env":
+        limit_editor = f"""<form method="post" action="/admin/strop#foundry">
+{field('strop', 'Denní strop v USD', limit, hint='0 zastaví placené čtení i hledání fotek.')}
+<div class="akce"><button class="btn">Uložit strop</button></div></form>"""
     endpoint = endpoint.replace(key, "") if key else endpoint  # heslo neukazovat ani v jiném poli
     editor = ""
     if "env" not in sources.values():
@@ -2049,7 +2123,7 @@ def admin_page(admin, msg="", msg_target="", foundry_msg="", update_offer=None, 
     noscript = f'<noscript><meta http-equiv="refresh" content="30; url={E(reload_url)}"></noscript>' if reload_url else ""
     body = f"""{update_panel(update_offer, update_msg, reload_url)}
 <section class="sekce" id="foundry"><h2>Čtení dokladů</h2>{foundry_msg}
-<div class="karta karta-dvoje"><div>{facts(rows)}</div>{editor}</div></section>
+<div class="karta karta-dvoje"><div>{facts(rows)}{limit_editor}</div>{editor}</div></section>
 <section class="sekce" id="osoby"><h2>Kdo nahrává doklady</h2>
 {msg if msg_target.startswith('osoba-') and not any(msg_target == f"osoba-{u['id']}" for u in users) else ''}
 <p class="mute">Tyhle osoby se nabízí při nahrání dokladu. Skrytá osoba
@@ -2145,6 +2219,13 @@ def ops_page(user, query):
                          "where state='error' order by v.id desc").fetchall()
         noimg = c.execute("select i.id, i.name, u.name owner from items i join users u on u.id=i.user_id "
                           "where image is null order by i.id desc").fetchall()
+    today = money(spent, "USD", decimals=2)
+    try:
+        limit = daily_limit()  # před čtením logu, aby se ukázalo i právě vzniklé varování
+    except ValueError as exc:
+        today += " · " + status_word(False, f"{exc} — placená volání jsou zastavená")
+    else:
+        today += f' z denního stropu {money(limit, "USD")}'
     levels = {"WARNING": "warn", "ERROR": "no", "CRITICAL": "no"}
     entries = deque(maxlen=300)
     needle = text.casefold()
@@ -2162,7 +2243,7 @@ def ops_page(user, query):
         entries.clear()
     rows = "".join(f'<div class="{cls}">{E(line)}</div>' for line, cls in reversed(entries))
     reading = [("Stav", reading_status(ok, value)) for key, ok, value in results if key == "foundry"]
-    reading.extend([("Dnes", f'{money(spent, "USD", decimals=2)} z denního stropu {money(daily_limit(), "USD")}'),
+    reading.extend([("Dnes", today),
                     ("Tento měsíc", money(cost[1], "USD", decimals=2)), ("Celkem", money(cost[0], "USD", decimals=2))])
     key = settings(warn=False)[0]["AZURE_FOUNDRY_KEY"]
     err = ""
@@ -2479,6 +2560,11 @@ class H(BaseHTTPRequestHandler):
                                 "Formulář přišel z jiné stránky, proto jsem ho neuložil. Načti stránku znovu a zkus to ještě jednou.")
         if path == "/chyba-klienta":
             return self.client_error()
+        if path == "/admin/strop":
+            size = self.headers.get("Content-Length", "")
+            if not re.fullmatch(r"[0-9]{1,4}", size) or int(size) > 4096:
+                log.warning("POST %s odmítnut: neplatná délka formuláře", path)
+                return self.problem(400, "Formulář jsem neuložil", FORM_INCOMPLETE)
         try:
             form = parse_form(self)
         except ValueError as exc:
@@ -2833,9 +2919,54 @@ class H(BaseHTTPRequestHandler):
                 UPDATE_RUNNING.clear()
                 UPDATE_LOCK.release()
 
+    def save_daily_limit(self, form):
+        me = self.user["id"]
+
+        def result(message, status=200):
+            css = "zprava chyba" if status != 200 else "zprava"
+            return self.html(admin_page(self.user, foundry_msg=f'<p class="{css}">{E(message)}</p>'), status)
+
+        if DAILY_LIMIT_ENV in os.environ:
+            log.warning("správa: správce %s nezměnil denní strop (nastaveno v instalaci)", me)
+            return result("Denní strop je nastavený v instalaci, tady se nemění.", 409)
+        try:
+            new = parse_daily_limit(form.get("strop"))
+        except ValueError as exc:
+            log.warning("správa: správce %s nezměnil denní strop (%s)", me, exc)
+            return result("Zadej částku od 0 do 100 USD.", 400)
+        error = False
+        with DAILY_LIMIT_LOCK:
+            try:
+                old = str(daily_limit())
+            except ValueError:
+                old = "neplatný"
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=DATA, delete=False) as f:
+                    tmp = f.name
+                    f.write(f"{new}\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, os.path.join(DATA, "strop.txt"))
+                tmp = None
+            except OSError as exc:
+                error = True
+                log.warning("správa: správce %s, denní strop se nepodařilo uložit (%s: %s)", me,
+                            type(exc).__name__, client_text(exc.strerror or str(exc), 160))
+            finally:
+                if tmp:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+            if not error:
+                log.info("správa: správce %s nastavil denní strop %s → %s USD", me, old, new)
+        return (result("Denní strop se nepodařilo uložit. Podrobnosti jsou v Provozu.", 500) if error
+                else result("Denní strop je uložený."))
+
     def admin(self, path, form):
         if path.startswith(UPDATE_ROUTE + "/"):
             return self.update_action(path.removeprefix(UPDATE_ROUTE + "/"), form)
+        if path == "/admin/strop":
+            return self.save_daily_limit(form)
         if path == "/admin/foundry":
             config, sources = settings()
             keys = ("AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_KEY", "NAKUPY_MODEL", "NAKUPY_MODEL_IMG")
@@ -3006,6 +3137,7 @@ def selftest():
         effective, sources = settings()
         read_env.assert_called_once_with(os.path.join(DATA, "foundry.env"))
         assert not effective["AZURE_FOUNDRY_KEY"] and not sources
+        assert effective["NAKUPY_MODEL"] == effective["NAKUPY_MODEL_IMG"] == "gpt-6.2-sol"
     assert PROXY == os.environ.get("NAKUPY_PROXY", ""), "NAKUPY_PROXY musí být ve výchozím stavu prázdné"
     with patch.object(sys.modules[__name__], "PROXY", ""):
         assert client_ip("192.0.2.99", "198.51.100.7") == "192.0.2.99"
@@ -3468,6 +3600,7 @@ def selftest_http(person, item, inv):
                 ops = req("/admin/provoz", cookie=ck)[2]
                 assert all(label in ops for label in ("<dt>Databáze</dt><dd><span class=\"r-ok\">✓ v pořádku",
                                                        "Úložiště dokladů a fotek", "✗ nezapnuté", "Volné místo"))
+                selftest_daily_limit(req, ck, uid)
 
                 route = "/admin/foundry"
                 ep, secret = "AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_KEY"
@@ -3619,6 +3752,91 @@ def selftest_http(person, item, inv):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def selftest_daily_limit(req, cookie, uid):
+    from unittest.mock import patch
+
+    route = "/admin/strop"
+    saved = Path(DATA, "strop.txt")
+    log_path = Path(DATA, "app.log")
+    form = {"strop": "2,5"}
+    assert daily_limit() == 5 and not saved.exists()
+    body = req("/admin", cookie=cookie)[2]
+    assert "(výchozí)" in body and f'action="{route}#foundry"' in body
+    assert "0 zastaví placené čtení i hledání fotek." in body
+    status, headers, _ = req(route, form)
+    assert status == 303 and headers["Location"] == "/prihlasit"
+    assert req(route, form, cookie=cookie, origin="http://zly.example")[0] == 403
+    assert req(route, form, cookie=cookie, headers={"Content-Length": "-1"})[0] == 400
+    assert req(route, cookie=cookie)[0] == 404 and not saved.exists()
+    replace = os.replace
+
+    def atomic(src, dst):
+        assert Path(src).parent == saved.parent and Path(dst) == saved
+        assert Path(src).read_text() == "2.5\n" and Path(src).stat().st_mode & 0o777 == 0o600
+        assert not saved.exists()
+        replace(src, dst)
+
+    with patch("os.replace", side_effect=atomic) as swap, \
+            patch.object(sys.modules[__name__], "foundry", side_effect=AssertionError("placené volání")) as paid:
+        status, _, body = req(route, form, cookie=cookie)
+        assert status == 200 and '<section class="sekce" id="foundry"><h2>Čtení dokladů</h2>' \
+            '<p class="zprava">Denní strop je uložený.</p>' in body
+        swap.assert_called_once()
+        paid.assert_not_called()
+    assert daily_limit() == 2.5 and saved.read_text() == "2.5\n"
+    body = req("/admin", cookie=cookie)[2]
+    assert "2,50\u00a0USD" in body and "(nastaveno ve Správě)" in body
+    with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "neplatna-hodnota-prostredi"}):
+        status, _, body = req("/admin/provoz", cookie=cookie)
+        assert status == 200 and '<span class="r-chyba">✗ NAKUPY_DAILY_USD musí být konečné číslo od 0 do 100' in body
+        assert "placená volání jsou zastavená" in body and "neplatna-hodnota-prostredi" not in body
+    with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "3"}):
+        assert daily_limit() == 3
+        body = req("/admin", cookie=cookie)[2]
+        assert f'action="{route}#foundry"' not in body
+        assert "3\u00a0USD" in body and "(nastaveno v instalaci (proměnné prostředí), tady se nemění)" in body
+        assert req(route, {"strop": "42"}, cookie=cookie)[0] == 409
+    assert daily_limit() == 2.5
+    for bad in ("100,01", "-1", "nan", "inf", "nezapisovat-tento-text"):
+        status, _, body = req(route, {"strop": bad}, cookie=cookie)
+        assert status == 400 and '<p class="zprava chyba">Zadej částku od 0 do 100 USD.</p>' in body
+        assert daily_limit() == 2.5
+    with patch("os.replace", side_effect=PermissionError("test zápisu")) as swap:
+        status, _, body = req(route, {"strop": "1"}, cookie=cookie)
+        assert status == 500 and "Denní strop se nepodařilo uložit." in body
+        assert daily_limit() == 2.5 and not Path(swap.call_args.args[0]).exists()
+    for value in ("0", "100"):
+        assert req(route, {"strop": value}, cookie=cookie)[0] == 200 and daily_limit() == float(value)
+    assert saved.read_text() == "100.0\n"
+
+    saved.write_text("neplatny-soukromy-obsah")
+    warning = "denní strop: strop.txt je neplatný nebo nejde přečíst"
+    with patch.object(sys.modules[__name__], "DAILY_LIMIT_WARNED", False):
+        status, _, body = req("/admin/provoz?jen=chyby&text=strop.txt", cookie=cookie)
+        assert status == 200 and '<span class="r-chyba">✗ Neplatný denní strop v strop.txt' in body
+        assert re.search(r'<div class="warn">[^<]*' + re.escape(warning), body)
+        assert "neplatny-soukromy-obsah" not in body
+        for _ in range(2):
+            try:
+                with db() as c:
+                    limit_hit(c, "-", "-", "test")
+            except ValueError as exc:
+                assert str(exc) == "Neplatný denní strop v strop.txt"
+            else:
+                raise AssertionError("neplatný soubor nesmí povolit placené volání")
+        with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "3"}):
+            assert daily_limit() == 3
+        assert req(route, form, cookie=cookie)[0] == 200 and daily_limit() == 2.5
+    logged = log_path.read_text(encoding="utf-8")
+    assert f"správa: správce {uid} nastavil denní strop 5.0 → 2.5 USD" in logged
+    for reason in ("mimo rozsah", "není konečné číslo", "není číslo"):
+        assert f"správa: správce {uid} nezměnil denní strop ({reason})" in logged
+    assert f"správa: správce {uid}, denní strop se nepodařilo uložit (PermissionError: test zápisu)" in logged
+    assert logged.count(warning) == 1
+    assert not any(v in logged for v in ("nezapisovat-tento-text", "neplatny-soukromy-obsah", "neplatna-hodnota-prostredi"))
+    saved.unlink()
 
 
 def selftest_ops(req, base, cookie, uid):
@@ -3902,8 +4120,10 @@ def selftest_llm_limits():
             c.execute("insert into users(id,name) values(1,'Test')")
             c.execute("insert into invoices(id,user_id,file,mime,uploaded,attempts) values(1,1,'f','x',?,3)", (now(),))
             c.execute("insert into invoices(id,user_id,file,mime,uploaded,usd) values(2,1,'old','x','2000-01-01',99)")
-            c.execute("insert into items(id,invoice_id,user_id,name,created) values(1,1,1,'Věc',?)", (now(),))
+            c.execute("insert into items(id,invoice_id,user_id,name,manufacturer,created) values(1,1,1,'Věc','Výrobce',?)",
+                      (now(),))
             assert daily_spend(c) == 0
+        selftest_call()
         with patch.object(module, "call", side_effect=AssertionError("placené volání")) as paid, \
                 patch.object(log, "warning") as warn:
             process(1)
@@ -3928,14 +4148,16 @@ def selftest_llm_limits():
             assert warn.call_count == 4
             assert "fotka" in str(warn.call_args)
 
-        # Třetí pokus fotku povolí; cena prvního modelu zaplní limit a zastaví druhý.
-        response = {"status": "completed", "usage": {"output_tokens": 250_000},
+        # Třetí pokus fotku povolí, cena hledání přesně zaplní limit.
+        response = {"status": "completed", "usage": {"output_tokens": 12_500},
                     "output": [{"type": "message", "content": [{"type": "output_text", "text": '{"candidates":[]}'}]}]}
         with patch.object(module, "foundry", return_value=response) as paid:
             assert search_image(1, set()) is None
         paid.assert_called_once()
         with db() as c:
             assert daily_spend(c) == daily_limit() == 5
+            c.execute("update invoices set usd=null where id=1")
+        selftest_image_search()
 
         with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "nan"}):
             try:
@@ -3943,6 +4165,100 @@ def selftest_llm_limits():
                 raise AssertionError("neplatný limit nesmí povolit placené volání")
             except ValueError:
                 pass
+
+
+def selftest_call():
+    from unittest.mock import patch
+
+    module = sys.modules[__name__]
+    search = {"type": "web_search_call"}
+    message = {"type": "message", "content": [{"type": "output_text", "text": "{}"}]}
+    completed = {"status": "completed", "output": [message]}
+    usage = {"input_tokens": 10_000, "output_tokens": 1_000,
+             "input_tokens_details": {"cached_tokens": 2_000, "cache_write_tokens": 3_000}}
+    priced = dict(completed, output=[message, search, search, search], usage=usage)
+    sample = dict(priced, tool_usage={"web_search": {"num_requests": 6}})
+    args = ([], 6, {}, "doklad", "gpt-6.2-sol", 1)
+
+    def run(responses, cost, posts, waits=(), error=None):
+        with db() as c:
+            c.execute("update invoices set usd=null where id=1")
+        with patch.object(module, "foundry", side_effect=responses) as paid, patch("time.sleep") as sleep, \
+                patch.object(log, "info") as info, patch.object(log, "warning") as warn:
+            try:
+                result, usd = call(*args)
+            except (RuntimeError, ValueError) as exc:
+                assert error and error in str(exc) and "synteticky-obsah" not in str(exc), exc
+            else:
+                assert not error and result == {} and math.isclose(usd, cost, abs_tol=1e-9)
+            calls = [c.args for c in paid.call_args_list if c.args[0] == "POST"]
+            assert len(calls) == posts and all(c == calls[0] for c in calls)
+            assert [c.args[0] for c in sleep.call_args_list] == list(waits)
+            assert info.call_count == posts
+            assert warn.call_count == waits.count(30)
+        with db() as c:
+            assert math.isclose(get_invoice(c, 1)["usd"], cost, abs_tol=1e-9)
+            c.execute("update invoices set usd=null where id=1")
+        return info, warn
+
+    info, _ = run([sample], 0.0697, 1)
+    fmt, *values = info.call_args.args
+    assert fmt % tuple(values) == ("LLM doklad gpt-6.2-sol: 10000 vstupních (2000 z cache, 3000 zápis) "
+                                   "a 1000 výstupních tokenů, 6 dotazů hledání, $0.069700000")
+    run([dict(priced, tool_usage={"web_search": {"num_requests": 0}})], 0.0277, 1)
+    run([priced], 0.0487, 1)
+    run([completed], 0, 1)
+    run([dict(sample, output=[search])], 0.0697, 1, error="Expecting value")
+    for code in ("rate_limit_exceeded", "service_unavailable_error", "server_error"):
+        failed = dict(sample, status="failed", error={"code": code, "message": "synteticky-obsah"})
+        _, warn = run([{"status": "queued", "id": "test"}, failed, sample], 0.1394, 2, (10, 30))
+        fmt, *values = warn.call_args.args
+        assert fmt % tuple(values) == f"LLM doklad: přechodná chyba {code}, doklad 1, zopakuji za 30 s"
+        run([failed, failed], 0.1394, 2, (30,), error=f"failed: {code}")
+    rejected = dict(sample, status="failed", error={"code": "invalid_request", "message": "synteticky-obsah"})
+    run([rejected], 0.0697, 1, error="failed: invalid_request")
+
+
+def selftest_image_search():
+    from unittest.mock import patch
+
+    module = sys.modules[__name__]
+    product = "https://shop.example.invalid/produkt"
+    image = "https://shop.example.invalid/fotka.jpg"
+    model = {"NAKUPY_MODEL_IMG": "gpt-6-luna", "NAKUPY_MODEL": "gpt-6.1-sol"}
+    response = {"status": "completed", "output": [{"type": "message", "content": [
+        {"type": "output_text", "text": json.dumps({"candidates": [{"page_url": product, "image_url": ""}]})}]}]}
+    with patch.dict(os.environ, model), patch.object(module, "foundry", return_value=response) as paid, \
+            patch.object(module, "fetch") as fetch_mock, patch.object(module, "page_images", wraps=page_images) as pages, \
+            patch.object(log, "info") as info, patch.object(log, "warning") as warn:
+        fetch_mock.side_effect = [(f'<meta property="og:image" content="{image}">'.encode(), "text/html"),
+                                  (b"x" * 1001, "image/jpeg")]
+        assert url_or_none("") is None and fill_image(1, [], []) == "1.jpg"
+        paid.assert_called_once()
+        body = paid.call_args.args[2]
+        assert body["model"] == "gpt-6-luna"
+        prompt = body["input"][0]["content"][0]["text"]
+        assert prompt.startswith("Najdi stránky, na kterých je fotka tohoto produktu: Věc Výrobce\n")
+        assert prompt.endswith("–, alza.cz, heureka.cz, apple.com.")
+        pages.assert_called_once()
+        assert pages.call_args.args[1] == product
+        assert [c.args[0] for c in fetch_mock.call_args_list] == [product, image]
+        info.assert_any_call("obrázek %s: hledání %s $%.3f, %d kandidátů", 1, "gpt-6-luna", 0, 1)
+
+        paid.reset_mock()
+        fetch_mock.reset_mock()
+        fetch_mock.side_effect = PermissionError("test")
+        assert fill_image(1, [], []) is None
+        paid.assert_called_once()  # bez přechodu na model pro čtení
+        warn.assert_called_once_with("obrázek %s: fotka nenalezena (odmítli: %s)", 1, "shop.example.invalid")
+        with db() as c:
+            c.execute("update items set manufacturer=null, model=null where id=1")
+        paid.reset_mock()
+        fetch_mock.reset_mock()
+        assert search_image(1, set()) is None
+        paid.assert_not_called()
+        fetch_mock.assert_not_called()
+        info.assert_called_with("obrázek %s: bez výrobce a modelu, hledání se přeskočí", 1)
 
 
 def selftest_updater():

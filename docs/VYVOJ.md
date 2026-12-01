@@ -21,6 +21,8 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 | Updater v Dockeru | `boot_update()`, `activate()`, `update_worker()`, `H.update_action()` |
 | Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()`, `selftest_schema()`, `selftest_llm_limits()` |
 
+`fill_image()` nejdřív zkusí odkazy ze čtení dokladu. Když neuspěje a věc má výrobce nebo model, `search_image()` jednou použije model pro fotky, který vrací zejména stránky produktů; `page_images()` z nich získá fotku. Pokud ani to nevyjde, druhý model se nezkouší a fotku lze doplnit ručně.
+
 ## Testy
 
 ```sh

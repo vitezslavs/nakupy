@@ -4,6 +4,12 @@
 
 - Dokumentace přechodu do provozu: přenos a kontrola dat, síťové nastavení, hlídání, záloha a návrat.
 
+## 1.4.4 – 2026-12-01
+
+- Doklady se čtou rychleji a fotky věcí se dohledají spolehlivěji.
+- Správce může ve Správě nastavit, kolik smí čtení dokladů denně stát.
+- Odhad nákladů ve Správě teď lépe odpovídá skutečnému vyúčtování.
+
 ## 1.4.3 – 2026-12-01
 
 - Ve Správě se snáz dostaneš k tomu, co hledáš. Na počítači zůstává menu po ruce i při posouvání stránky a karty využívají celý volný prostor.

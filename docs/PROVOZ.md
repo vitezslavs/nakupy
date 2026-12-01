@@ -98,9 +98,9 @@ Zastav zápisy a odstav novou instanci. Pokud mezitím nepřijala nové doklady 
 | `FOUNDRY_ENV_FILE` | prázdné (doplňkový soubor se nečte); obraz používá `/dev/null` | Volitelná cesta k doplňkovému souboru s konfigurací Foundry. |
 | `AZURE_FOUNDRY_ENDPOINT` | prázdné | HTTPS endpoint Azure AI Foundry. |
 | `AZURE_FOUNDRY_KEY` | prázdné | Klíč k endpointu. Nezapisuj jej do Gitu ani do hlášení chyb. |
-| `NAKUPY_MODEL` | `gpt-6.1-sol` | Název nasazeného modelu pro čtení dokladů. |
-| `NAKUPY_MODEL_IMG` | `gpt-6-luna` | Název nasazeného modelu pro hledání fotek. |
-| `NAKUPY_DAILY_USD` | `5` | Denní strop odhadovaných nákladů v USD; nezáporné konečné číslo s desetinnou tečkou. `0` blokuje placená volání. |
+| `NAKUPY_MODEL` | `gpt-6.2-sol` | Název nasazeného modelu pro čtení dokladů. |
+| `NAKUPY_MODEL_IMG` | `gpt-6.2-sol` | Název nasazeného modelu pro hledání fotek. |
+| `NAKUPY_DAILY_USD` | hodnota ze Správy (`strop.txt`), jinak `5` | Denní strop odhadovaných nákladů v USD (0–100). Je-li proměnná nastavena, má přednost a strop ve Správě nelze měnit. `0` blokuje placená volání. |
 | `NAKUPY_FOUNDRY_OK` | prázdné | Interní údaj o čase ověření; zapisuje jej Správa, nenastavuj jej ručně. |
 | `PYTHONUNBUFFERED` | `1` v obrazu | Nastavení Pythonu pro okamžitý zápis na výstup kontejneru. |
 
@@ -142,7 +142,7 @@ Očekávej HTTP 401. Na hostiteli ukáže `docker compose -f docker-compose.yml 
 
 ## Záloha a obnova
 
-V Compose je `./data` připojeno jako `/data`. Zálohuj celou složku: `nakupy.db` (SQLite v režimu WAL), `faktury/` (originály), `img/` (fotky), `app.log` včetně rotací a případný `foundry.env` (obsahuje klíč). Chraň zálohu jako samotné doklady a klíč; případné `.env` mimo `data/` zálohuj odděleně a také zabezpeč.
+V Compose je `./data` připojeno jako `/data`. Zálohuj celou složku: `nakupy.db` (SQLite v režimu WAL), `faktury/` (originály), `img/` (fotky), `app.log` včetně rotací, případný `foundry.env` (obsahuje klíč) a `strop.txt`, pokud byl denní strop uložen ve Správě. Chraň zálohu jako samotné doklady a klíč; případné `.env` mimo `data/` zálohuj odděleně a také zabezpeč.
 
 Živou SQLite databázi nekopíruj jako obyčejný soubor. Použij `sqlite3 .backup`, bez přenášení živých souborů `-wal` a `-shm`. Pro konzistentní zálohu databáze **i** souborů zastav na dobu pořízení zálohy zápisy do obou: nech doběhnout rozpracované doklady, zajisti, že nepřicházejí další, a zastav službu (`docker compose stop`). Příklad z kořene projektu se zálohou v novém soukromém adresáři (vyžaduje `sqlite3` na hostiteli; příkazy se `sudo` jsou kvůli právům na data):
 
@@ -180,7 +180,9 @@ Pokud neprojde `db` nebo `dirs`, výsledek je `fail`. Pokud neprojde jen `foundr
 
 Po třech pokusech o čtení už opakovaný start nepřečte rozpracovaný doklad počtvrté. **Přečíst znovu** nebo **Zkusit znovu** počítadlo vynuluje, neobchází ale denní strop.
 
-Řádek **LLM dnes** sčítá známé odhadované ceny čtení i hledání fotek podle místního dne nahrání dokladu. Po dosažení `NAKUPY_DAILY_USD` skončí další čtení chybou a placené hledání fotky i ověření modelu se přeskočí. Jde o brzdu před dalším voláním, ne o fakturační limit Azure: poslední volání může hranici překročit, starší doklady se do dnešního součtu nepočítají a ověřovací volání nemají vlastní doklad v evidenci.
+Řádek **LLM dnes** sčítá známé odhadované ceny čtení i hledání fotek podle místního dne nahrání dokladu. Odhad zahrnuje běžné vstupní tokeny, čtení z cache, zápis do cache, výstupní tokeny a jednotlivé dotazy webového hledání (odhad 7 USD za 1 000 dotazů).
+
+V **Správě → Čtení dokladů** lze uložit denní strop i s desetinnou čárkou; změna platí bez restartu. Neplatný `strop.txt` (nebo nadřazená proměnná) placená volání nepovolí. Po dosažení stropu skončí další čtení chybou a placené hledání fotky i ověření modelu se přeskočí. Jde o brzdu před dalším voláním, ne o fakturační limit Azure: poslední volání může hranici překročit, starší doklady se do dnešního součtu nepočítají a ověřovací volání nemají vlastní doklad v evidenci.
 
 ## Obnova hesla správce
 
