@@ -98,6 +98,9 @@ main{max-width:1180px;margin:0 auto;padding:20px 16px 40px}
 .btn-nebezpecne{border-color:var(--cihla);color:var(--cihla);box-shadow:0 3px 0 var(--cihla)}
 .btn-nebezpecne:hover{background:var(--cihla-sv);color:var(--cihla)}
 .btn-mala{min-height:40px;padding:6px 14px;font-size:15px}
+/* Keep the original hit width without putting any of it outside the row. */
+.btn-tichy{padding-inline:0 44px;border-inline:0}
+.btn-tichy.btn-mala{padding-inline:0 32px}
 .btn:has(input:focus-visible){outline:3px solid var(--petrolej);outline-offset:3px}
 .akce{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .radek-form{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
@@ -293,14 +296,74 @@ details.uprava[open]>summary{margin-bottom:16px}
   .akce-veci>details[open]>summary{margin-bottom:0}
 }
 .karta{background:var(--bila);border-radius:var(--r);padding:20px;box-shadow:var(--stin)}
-.karta-ucet{max-width:480px;overflow-wrap:anywhere}
-.karta-sprava{max-width:640px;overflow-wrap:anywhere}
-.karta-sprava .fakta{box-shadow:none;padding-inline:0}
-.karta-pridat{max-width:520px}
-.karta-osoba{display:grid;gap:12px;margin-top:12px;overflow-wrap:anywhere}
-.aktualizace-nabidka{margin-top:20px}
+.karta > :first-child{margin-top:0}
+.karta > :last-child{margin-bottom:0}
+.bez-spodni{padding-bottom:0}
+.prazdno .akce{justify-content:center;margin-top:16px}
+.detail-obsah .stitky+h1{margin-top:12px}
+.detail-dokladu > .akce + .uprava,.detail-dokladu .karta > .zatrzitko + .btn,.cedulka > .btn{margin-top:16px}
+.detail-dokladu > .nebezpecne-zona,.detail-dokladu > .sekce{margin-top:16px}
+.prihlaseni-zpet{text-align:center;margin-top:24px}
+
+/* ---------- správa ---------- */
+.sprava{display:grid;grid-template-columns:minmax(0,1fr)}
+.sprava-obsah{container-type:inline-size;min-width:0;overflow-wrap:anywhere}
+.sprava-obsah h1{margin:0 0 16px}
+.sprava-menu{align-self:start;display:flex;flex-wrap:wrap;gap:8px;padding:8px;background:var(--papir-2);border-radius:var(--r-l)}
+.sprava-menu a{min-height:44px;display:flex;align-items:center;padding:6px 14px;border-radius:999px;
+  color:var(--ink);font-weight:700;text-decoration:none}
+.sprava-menu a:hover,.sprava-menu a[aria-current]{background:var(--bila);box-shadow:var(--stin)}
+@media(max-width:1023px){
+  /* Inline-size containment disables the row subgrid; measure the body instead. */
+  .sprava-obsah{grid-area:1 / 1 / span 3;display:grid;grid-template:subgrid / minmax(0,1fr);container-type:normal}
+  .sprava-obsah > h1{grid-area:1 / 1}
+  .sprava-obsah > div{grid-area:3 / 1;min-width:0;container-type:inline-size}
+  .sprava-menu{grid-area:2 / 1;z-index:1;margin-bottom:16px}
+}
+@media(min-width:1024px){
+  .sprava{grid-template-columns:220px minmax(0,1fr);gap:40px}
+  .sprava-menu{position:sticky;top:84px;flex-direction:column}
+}
+.sprava-obsah > div > .sekce:first-child{margin-top:0}
+.sprava-obsah h2{margin-bottom:16px}
+.sprava-obsah .sekce > * + :is(.karta,.prehled,.tabulka-obal,.log){margin-top:16px}
+.sprava-obsah .log + p{margin:12px 0 0}
+.karta-dvoje,.filtr-pole{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
+.karta-dvoje .fakta{box-shadow:none;margin:0;padding:0}
+.karta-dvoje .fakta div{flex-wrap:wrap}
+.karta-dvoje .fakta dt{min-width:0}
+.karta-dvoje > div > :last-child,.filtr-pole .pole{margin-bottom:0}
+.karta-dvoje .fakta + .zprava,.aktualizace-nabidka,.sprava-obsah .nebezpecne-zona{margin-top:16px}
+.sprava-obsah .nebezpecne-zona{padding-top:16px}
+.aktualizace-nabidka h3{margin-bottom:12px}
+.karta-osoba{display:grid;gap:16px}
+.karta-osoba .zprava{margin:0}
+.osoba-hlava{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.osoba-hlava > :last-child{margin-left:auto}
+.radek-pole{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:8px 12px}
+.radek-pole label{font-weight:700}
+.radek-pole input{min-width:0}
+.karta-osoba details form > * + *, .karta-pridat > details + .btn{margin-top:16px}
+.karta-pridat details[open] > summary{margin-bottom:16px}
+.sprava-obsah .mrizka-2{grid-template-columns:minmax(0,1fr)}
+.tabulka-obal{overflow-x:auto}
+.sprava-obsah .tabulka .radek-form{display:grid;grid-template-columns:minmax(0,1fr)}
+.sprava-obsah .tabulka input{width:100%}
+.filtr-pole{gap:16px;margin-bottom:16px}
+.filtr-pole .segment label{margin:0}
 .model{white-space:nowrap}
 .filtr-logu{border:0;padding:0;min-width:0}
+.filtr-logu legend{padding:0;font-weight:700;margin-bottom:6px}
+@container (min-width:560px){
+  .radek-pole{grid-template-columns:9em minmax(0,1fr) 11em}
+  .sprava-obsah .mrizka-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sprava-obsah .tabulka .radek-form{grid-template-columns:minmax(0,1fr) 11em}
+}
+@container (min-width:760px){
+  .karta-dvoje{grid-template-columns:repeat(2,minmax(0,1fr));gap:40px}
+  .sprava-obsah .prehled{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .filtr-pole{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 .chyby-dokladu small{display:block;color:var(--mute);overflow-wrap:anywhere}
 .zprava:has(>p) p,.zprava p:last-child{margin:0}
 .udalosti{list-style:none;padding:0 0 0 18px;border-left:3px solid var(--linka)}
@@ -345,6 +408,7 @@ details.uprava[open]>summary{margin-bottom:16px}
 .tabulka th,.tabulka td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--papir-2);vertical-align:middle}
 .tabulka th{font-size:14px;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;background:var(--papir-2)}
 .tabulka td:first-child{width:100%}
+.sprava-obsah .tabulka td:last-child{white-space:nowrap}
 .log{font:13px/1.55 var(--f-mono);white-space:pre;overflow-x:auto;background:var(--ink);color:#E8E2D6;border-radius:var(--r);padding:16px}
 .log .no{color:#F5A99B}.log .warn{color:#F2C56B}
 

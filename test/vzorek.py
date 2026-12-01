@@ -2,6 +2,7 @@
 
 python3 test/vzorek.py <prázdná složka> --password-file <testovací soubor>
 Správce: ukazkovy-spravce-dlouhe-testovaci-adresy@example.test
+Druhý správce: druhy-spravce@example.test (stejné fiktivní heslo).
 Doklad 5 je pending: pro snímky ho obsluž přes app.H bez obnovy fronty v app.main().
 """
 import argparse
@@ -18,6 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 EMAIL = "ukazkovy-spravce-dlouhe-testovaci-adresy@example.test"
+SECOND_EMAIL = "druhy-spravce@example.test"
 NAMES = (
     "Správce Zkušebního Šuplíku",
     "Papírová Figurka z Krabice",
@@ -63,7 +65,9 @@ def main():
         db.execute("pragma foreign_keys=on")
         db.executemany("insert into users(id, name, created) values(?,?,?)",
                        [(i, name, timestamp(-30)) for i, name in enumerate(NAMES, 1)])
-        db.execute("update users set email=?, pw=?, is_admin=1 where id=1", (EMAIL, hashed))
+        db.executemany("update users set email=?, pw=?, is_admin=1 where id=?",
+                       [(email, hashed, uid) for uid, email in enumerate((EMAIL, SECOND_EMAIL), 1)])
+        db.execute("update users set active=0 where id=5")
         db.execute("insert into categories(id, name) values(101, ?)",
                    ("Modelářství, papírové stavebnice a sběratelské doplňky",))
         electronics = db.execute("select id from categories where name='Elektronika'").fetchone()[0]

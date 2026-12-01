@@ -97,6 +97,14 @@ Všechny jsou živě v `prototyp/styleguide.html`. Markup kopíruj z prototypu, 
   Prostřední „+“ je velký rajčatový knoflík vystouplý nad lištu. `body` má kvůli ní `padding-bottom:88px`.
   „Hledat“ vede přímo na pole hledání a předá mu fokus.
 - `main` max 1180 px. Sekce `.sekce` (mezera 36 px), hlavička sekce `.sekce-hlava` (nadpis vlevo, akce vpravo).
+- Správa (`/admin`), Provoz (`/admin/provoz`) a Účet (`/ucet`) sdílejí `.sprava`: nejdřív
+  `nav.sprava-menu` s `aria-label="Správa"`, pak `.sprava-obsah` s nadpisem a obsahem. Menu vede v tomto
+  pořadí na Aktualizaci, Čtení dokladů, Kdo nahrává doklady, Kategorie, Provoz a Účet správce.
+  Aktuální Provoz nebo Účet má `aria-current="page"` (bílá pilulka se stínem); na Správě se kotvy
+  při rolování nezvýrazňují.
+- Od 1024 px je menu vlevo ve sloupci 220 px, 40 px od obsahu, lepkavé s `top:84px`.
+  Pod 1024 px jsou stejné pilulky pod nadpisem, zalamují se a nejsou lepkavé. Cíle mají
+  alespoň 44 px a mezery 8 px.
 
 ### Šuplík `.supl` (nahrání)
 Petrolejové čelo, mosazná úchytka (`::before`), nad ním tři papírky `.supl-papiry i`, které při hoveru,
@@ -161,7 +169,11 @@ Vlastní fotka a „Zkusit fotku dohledat znovu“ jsou v `.detail-foto`: na mob
 File input má styl přes `::file-selector-button` (pilulka jako `.btn`).
 
 ### Formuláře
-`.pole` = `label` nad polem (tučný), pole 48 px, nápověda `small` pod polem normální větou. Zaškrtávátko `.zatrzitko`
+`.pole` = `label` nad polem (tučný), pole 48 px, nápověda `small` pod polem normální větou.
+`legend` ve filtru logu vypadá jako `label`: váha 700, nulové odsazení, stejná levá hrana.
+`.radek-pole` má viditelný `label for` a od 560 px šířky obsahu řádek
+`popisek | pole | tlačítko` (`9em minmax(0,1fr) 11em`); pod touto hranicí jsou prvky pod sebou
+a pole i tlačítko vyplní šířku. Zaškrtávátko `.zatrzitko`
 (22 px, švestkové). Volba z pár možností = `.segment` (radio pilulky, při víc možnostech se zalomí), ne `select`. Hledání `.hledat` (kulaté pole s lupou z CSS). Dvousloupec `.mrizka-2` od 760 px.
 
 ### Zprávy `.zprava`
@@ -175,10 +187,20 @@ Jen pro správce (věci a doklady přihlášení nepotřebují). Jediný formul�
 tlačítko „Otevřít Správu“, pod ním odkaz „← Zpět na věci“. Bez spodní lišty.
 
 ### Správa a Provoz
-Osoby („Kdo nahrává doklady“) jsou `.karta` pod sebou: přejmenování, heslo správce a ostatní tlačítka v `.akce`.
-Pole s tlačítkem patří do `.radek-form`: šířku dostane pole, celé tlačítko se podle potřeby přesune na další řádek.
-Kategorie jsou v `.tabulka`, dvojice popisek → hodnota v `.fakta`. Stav ukazuje znak, slovo i barvu
-(`.r-ok` / `.r-chyba`). Záznam `.log` je tmavý (inkoust) s monospace.
+- Pod společným menu mají karty, tabulka, dlaždice i log plnou šířku sloupce obsahu, bez vlastního `max-width`.
+  Mezi bloky a řadami akcí je mezera 16 px, mezi sekcemi 36 px; sousední bloky nemají být blíž než 12 px.
+  Ve všech `.karta` nemá první prvek horní a poslední prvek dolní vnější okraj.
+- `.karta-dvoje` skládá obsah shora dolů (mezera 24 px), od 760 px šířky obsahu má dva stejně široké
+  sloupce s mezerou 40 px a zarovnáním nahoru. Aktualizace má stav a akce, Čtení dokladů stav a formulář,
+  Stav aplikace v Provozu fakta o aplikaci a o čtení, Účet údaje s odhlášením a změnu hesla.
+- `.karta-osoba` má samostatnou zalamovanou `.osoba-hlava`: tučné jméno, štítky správce či skryté osoby,
+  u správce e-mail a vpravo počty dokladů a věcí. Pod ní jsou `.radek-pole` pro jméno, e-mail a nové heslo
+  (poslední dvě jen u správce); další akce jsou dole v `.akce` s tlačítky `.btn-mala`.
+  Poslední karta sekce je „Přidat osobu“. Nová kategorie je poslední řádek `.tabulka` se stejnou `.radek-form`
+  a velikostí tlačítka jako u přejmenování.
+- V Provozu jsou pod stavem čtyři dlaždice s počty; náklady jsou ve `.fakta`. Filtr logu s tlačítky
+  je v kartě a od 760 px šířky obsahu má tři sloupce. Tmavý `.log` s neproporcionálním písmem je
+  16 px pod kartou, vysvětlení 12 px pod logem. Stav ukazuje znak, slovo i barvu (`.r-ok` / `.r-chyba`).
 
 ## 6. Pohyb
 
@@ -263,6 +285,7 @@ commitu jako kód a CSS. Reklamační list do prototypu nepatří.
 | 2026-11-29 | razítko „Už je v šuplíku“ (hořčicové `r-ceka`) pro duplicitní doklad, bez nové barvy |
 | 2026-11-29 | v1.2 bez přihlášení: v šuplíku „Kdo doklad nahrává?“ (`.segment`) místo „Ukázat věci i rodině“, filtr kdo nahrál, jméno v metě karty i na účtence, štítek „Rodina“ pryč, `.ja` jen u správce, ve spodní liště Správa místo Účtu, přihlášení = jen Správa, osoby ve Správě jako karty. CSS: `.segment` se zalamuje (`flex-wrap`, rádius `--r-l`), `.supl .segment` na střed |
 | 2026-12-01 | v1.4.2: nedělitelné údaje, čitelná razítka i běžný text, kotvy pod lištou, prostor pro dotyk a přehlednější Správa a chybové stránky. |
+| 2026-12-01 | v1.4.3: boční menu Správy na desktopu, zalamované menu na mobilu, karty na plnou šířku sloupce a jednotné zarovnání polí a tlačítek. |
 
 ## 12. Kontrolní seznam před odevzdáním UI
 
@@ -270,6 +293,9 @@ commitu jako kód a CSS. Reklamační list do prototypu nepatří.
 - [ ] Nejdelší reálný obsah se vejde i na úzkém mobilu. Text razítka nepřesáhne vnitřní kroužek a je také v běžném textu.
 - [ ] Kotvy končí alespoň 12 px pod horní lištou. Hledání předá fokus do pole.
 - [ ] Pod 760 px ověř 44/48 px a odstupy, skutečný zásah loga i ikony účtu, 32 px pro odkazy na účtence.
-- [ ] Použij `.fakta` a `.radek-form`, žádné šířky ani barvy v inline stylu. Každé mazání potvrď s popisem důsledku.
-- [ ] Připrav fiktivní data přes `test/vzorek.py`, spusť `test/shots.py --sample` na izolovaném náhledu v 320, 375, 768 a 1440 px a prohlédni snímky.
+- [ ] Použij `.fakta` a `.radek-form`; v HTML z `app.py` jsou v inline stylu povolené jen vlastní proměnné `--kat` a `--zbyva`. Každé mazání potvrď s popisem důsledku.
+- [ ] Připrav fiktivní data přes `test/vzorek.py` a spusť `test/shots.py --sample` na izolovaném náhledu v 320, 375, 768, 1024, 1536 a 1920 px.
+- [ ] Desktop: ověř i 1024 a 1536 px a celou stránku prohlédni. Správu (i rozbalenou), Provoz a Účet prohlédni celé i na 375 px.
+- [ ] Bloky ≥ 12 px od sebe, pole v kartě se stejnými hranami, tlačítka v řadě stejně vysoká, žádný volný text přímo v gridu nebo flexu, tiché tlačítko na hraně obsahu.
+- [ ] Automatické obnovení stránky čeká na odpověď serveru, nikdy pevný časovač naslepo.
 - [ ] Obnov snímky prototypu přes `python3 docs/design/shots.py`; DESIGN, CSS, prototyp a snímky patří do stejného commitu.

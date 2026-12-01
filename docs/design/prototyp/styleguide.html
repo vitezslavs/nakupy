@@ -18,7 +18,7 @@
   <p class="vyrazne mute">Živá ukázka všech komponent z <code>nakupy.css</code>. Pravidla a důvody jsou v <code>docs/design/DESIGN.md</code>.
   Obrazovky: <a href="index.html">Věci</a> · <a href="vec.html">Detail věci</a> · <a href="doklady.html">Doklady</a> · <a href="prihlaseni.html">Přihlášení</a></p>
 
-  <section class="sekce"><h2>Barvy a jejich role</h2>
+  <section class="sekce" id="ukazka-kategorie"><h2>Barvy a jejich role</h2>
   <div class="vzorky">
     <div class="vzorek"><i style="background:var(--papir)"></i><div><b>Papír</b><br><code>--papir #F4EDE1</code><br>pozadí</div></div>
     <div class="vzorek"><i style="background:var(--bila)"></i><div><b>Bílá</b><br><code>--bila #FFFCF6</code><br>karty, pole</div></div>
@@ -44,8 +44,8 @@
     <p class="mute">Hlavní tlačítko má aspoň 48 px, ostatní ovládání na mobilu aspoň 44 px. Tlačítka při stisku „klesnou“.</p>
   </section>
 
-  <section class="sekce"><h2>Formulář</h2>
-    <div class="karta karta-sprava">
+  <section class="sekce" id="ukazka-ucet"><h2>Formulář</h2>
+    <div class="karta">
       <div class="pole"><label for="a">Název věci</label><input id="a" placeholder="např. Pračka Bosch"><small>Nápověda pod polem, normální větou.</small></div>
       <label class="zatrzitko"><input type="checkbox" checked> Přepočítat konec záruky podle data nákupu</label>
       <div class="ukazka"><div class="segment" role="radiogroup" aria-label="Ukázka"><label><input type="radio" name="s" checked><span>Vše</span></label><label><input type="radio" name="s"><span>Jana</span></label><label><input type="radio" name="s"><span>Petr</span></label></div></div>
@@ -55,6 +55,59 @@
         <input aria-label="Jméno" value="Babička Květoslava Novotná">
         <button class="btn btn-mala" type="button">Přejmenovat</button>
       </form>
+    </div>
+  </section>
+
+  <section class="sekce sprava" aria-labelledby="ukazka-spravy">
+    <nav class="sprava-menu" aria-label="Správa">
+      <a href="#ukazka-aktualizace">Aktualizace</a>
+      <a href="#ukazka-cteni">Čtení dokladů</a>
+      <a href="#ukazka-osoby">Kdo nahrává doklady</a>
+      <a href="#ukazka-kategorie">Kategorie</a>
+      <a href="#ukazka-spravy" aria-current="page">Provoz</a>
+      <a href="#ukazka-ucet">Účet správce</a>
+    </nav>
+    <div class="sprava-obsah">
+      <h1 id="ukazka-spravy">Správa · ukázky</h1>
+      <div>
+        <section class="sekce" id="ukazka-aktualizace">
+          <h2>Aktualizace</h2>
+          <div class="karta karta-dvoje">
+            <div><dl class="fakta">
+              <div><dt>Běží verze</dt><dd>1.4.3</dd></div>
+              <div><dt>Uložené verze</dt><dd>1.4.3, 1.4.2</dd></div>
+            </dl></div>
+            <div><button class="btn" type="button">Zkontrolovat novou verzi</button></div>
+          </div>
+        </section>
+        <section class="sekce" id="ukazka-osoby">
+          <h2>Kdo nahrává doklady</h2>
+          <div class="karta karta-osoba">
+            <header class="osoba-hlava">
+              <b>Jana</b><span class="stitek">správce</span><span class="mute">jana@example.test</span>
+              <span class="mute">3 doklady · 5 věcí</span>
+            </header>
+            <form class="radek-pole">
+              <label for="jana-jmeno">Jméno</label><input id="jana-jmeno" value="Jana" required maxlength="60">
+              <button class="btn btn-mala" type="button">Přejmenovat</button>
+            </form>
+            <form class="radek-pole">
+              <label for="jana-email">E-mail (přihlašovací jméno)</label>
+              <input id="jana-email" type="email" value="jana@example.test" required maxlength="254">
+              <button class="btn btn-mala" type="button">Změnit e-mail</button>
+            </form>
+            <form class="radek-pole">
+              <label for="jana-heslo">Nové heslo</label>
+              <input id="jana-heslo" type="password" placeholder="aspoň 8 znaků" required minlength="8" autocomplete="new-password">
+              <button class="btn btn-mala" type="button">Nastavit heslo</button>
+            </form>
+            <div class="akce akce-veci">
+              <button class="btn btn-mala" type="button">Skrýt ze seznamu</button>
+              <button class="btn btn-nebezpecne btn-mala" type="button">Odebrat správce</button>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </section>
 
@@ -96,7 +149,7 @@
     </div>
   </section>
 
-  <section class="sekce"><h2>Tiskárna (doklad se čte)</h2>
+  <section class="sekce" id="ukazka-cteni"><h2>Tiskárna (doklad se čte)</h2>
     <div class="fronta"><div class="tiskarna"><div class="tiskarna-stroj" aria-hidden="true"></div><div><b>faktura-alza.pdf</b><p>Čtu doklad… obvykle 1–3 minuty.</p></div></div></div>
   </section>
 

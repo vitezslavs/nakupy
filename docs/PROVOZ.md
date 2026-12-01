@@ -170,6 +170,7 @@ Migrační záloha neobsahuje originály dokladů ani fotky a nenahrazuje pravid
 - `checks`: booleany `db` (lze zahájit zápis do SQLite), `dirs` (lze zapisovat do `faktury/` i `img/`), `foundry` (neprázdný endpoint a klíč), `disk` (nejméně 1 GB volného místa v datovém úložišti).
 - `pending`: počet dokladů ve stavu `pending` (0, pokud se počet nepodaří přečíst); `since`: čas startu procesu v ISO 8601.
 - `version`: běžící verze aplikace. Startovní log uvádí verzi aplikace i číslo schématu.
+- `updating`: `true`, pokud právě běží aktualizace, jinak `false`; bez `NAKUPY_CODE` je vždy `false`.
 
 Pokud neprojde `db` nebo `dirs`, výsledek je `fail`. Pokud neprojde jen `foundry` nebo `disk` (nebo obojí), je to `warn`. Kontrola nevolá Foundry ani nečte log; `foundry: true` neříká, zda klíč nebo model opravdu funguje.
 
@@ -205,7 +206,7 @@ Příkaz neotevírá web ani nezakládá účet; po úspěchu odhlásí všechny
 
 ## Aktualizace
 
-V Dockeru od verze 1.4.0 otevři **Správa → Aktualizace → Zkontrolovat**. Novější publikované vydání ukáže poznámky a tlačítko **Aktualizovat na X**. Nech doběhnout rozpracované doklady, pořiď zálohu a aktualizaci potvrď. Aplikace ověří SHA-256 archivu, otestuje kandidáta, provede případné migrace a spustí nový kód bez výměny kontejneru. Stránka se během aktualizace sama obnovuje. Výsledek najdeš ve Správě, kroky v logu a běžící verzi v `/health`. Na pozadí se nové verze samy nehledají.
+V Dockeru od verze 1.4.0 otevři **Správa → Aktualizace → Zkontrolovat**. Novější publikované vydání ukáže poznámky a tlačítko **Aktualizovat na X**. Nech doběhnout rozpracované doklady, pořiď zálohu a aktualizaci potvrď. Aplikace ověří SHA-256 archivu, otestuje kandidáta, provede případné migrace a spustí nový kód bez výměny kontejneru. Při aktualizaci z verze 1.4.3 nebo novější stránka s povoleným JavaScriptem čeká na odpověď `/health`, že aktualizace už neběží, a pak se jednou obnoví. Výsledek najdeš ve Správě, kroky v logu a běžící verzi v `/health`. Na pozadí se nové verze samy nehledají.
 
 **Vrátit verzi Y** přepne pouze kód; databáze zůstane v novějším aditivním schématu. Aplikace drží aktuální a až dvě předchozí verze. Když web nejde otevřít, zastav službu, dosaď za `<Y>` skutečnou verzi z `code/releases/` a přepni odkaz ručně:
 

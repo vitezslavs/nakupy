@@ -48,7 +48,7 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
 CODE = Path(os.environ["NAKUPY_CODE"]).absolute() if os.environ.get("NAKUPY_CODE") else None
@@ -56,6 +56,7 @@ GITHUB_API = "https://api.github.com"
 UPDATE_API = os.environ.get("NAKUPY_UPDATE_API", GITHUB_API)
 UPDATE_REPO = "/repos/vitezslavs/nakupy/releases/latest"
 UPDATE_LOCK = threading.Lock()
+UPDATE_RUNNING = threading.Event()
 UPDATE_PAGE_SENT = threading.Event()
 UPDATE_MAX = 50_000_000
 UPDATE_UNPACK_MAX = 100_000_000
@@ -639,7 +640,7 @@ def update_worker(version, rollback):
         step = "zápis výsledku"
         update_status(VERSION, version, "ok", "návrat" if rollback else "aktivace")
         step = "exec"
-        # Dej přesměrovanému prohlížeči šanci dostat stránku s meta refresh
+        # Dej přesměrovanému prohlížeči šanci dostat stránku s čekáním na novou verzi
         # ještě ze starého procesu (u návratu nemusí před execv nic trvat).
         UPDATE_PAGE_SENT.wait(timeout=3)
         update_step(version, step, "start")
@@ -647,6 +648,7 @@ def update_worker(version, rollback):
     except Exception as exc:
         update_failure(exc, VERSION, version, step)
     finally:
+        UPDATE_RUNNING.clear()
         UPDATE_LOCK.release()
 
 # ---------- osoby a správci (osoby zakládá správce; přihlašuje se jen správce, e-mailem) ----------
@@ -699,11 +701,19 @@ def person_name(c, name, oid=None):
     return name
 
 
+EMAIL_IN_USE = "Tenhle e-mail už používá jiný správce."
+
+
+def admin_email(email):
+    email = email.strip().lower() if isinstance(email, str) else ""
+    if "@" not in email or len(email) > 254 or any(ch.isspace() for ch in email):
+        raise ValueError("Zadej celou e-mailovou adresu, třeba jana@example.cz.")
+    return email
+
+
 def admin_creds(email, pw):
     """(e-mail, hash hesla) pro správce, jinak ValueError."""
-    email = (email or "").strip().lower()
-    if "@" not in email:
-        raise ValueError("správce potřebuje e-mail (přihlašovací jméno)")
+    email = admin_email(email)
     if len(pw or "") < 8:
         raise ValueError("heslo musí mít aspoň 8 znaků")
     return email, hash_pw(pw)
@@ -751,7 +761,7 @@ def reset_admin(email):
             if len(pw) < 8:
                 log.warning("obnova hesla: krátké heslo, minimum je 8 znaků")
                 return 1
-            _, hashed = admin_creds(email, pw)
+            hashed = hash_pw(pw)
             # Nečekat na heslo se zámkem; stav účtu znovu ověřit při zápisu.
             with c:
                 updated = c.execute(f"update users set pw=? where id=? and email=? and {eligible}",
@@ -1310,15 +1320,15 @@ def kat(name):
     return f' style="--kat:{CAT_COLOR[name]}"' if name in CAT_COLOR else ""
 
 
-def page(title, body, admin=None, refresh=False, active="", bare=False):
+def page(title, body, admin=None, refresh=False, active="", bare=False, head_extra=""):
     """Stránka s lištami pro každého; `admin` = přihlášený správce (jinak None), `bare` = jen přihlášení."""
     reload = f"; url={E(refresh)}" if isinstance(refresh, str) else ""
     meta = f'<meta http-equiv="refresh" content="15{reload}">' if refresh else ""
-    head = f"""<!doctype html><html lang="cs"><head><meta charset="utf-8">{meta}
+    head = f"""<!doctype html><html lang="cs"><head><meta charset="utf-8">{meta}{head_extra}
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} · Nákupy</title>
 <link rel="icon" href="/static/favicon.svg"><link rel="stylesheet" href="/static/nakupy.css?v={STATIC_V}">{CLIENT_ERROR_JS}</head>"""
     if bare:
-        return f'{head}<body style="padding-bottom:0"><main>{body}</main></body></html>'
+        return f'{head}<body class="bez-spodni"><main>{body}</main></body></html>'
 
     def a(href, label, key, cls=""):
         return f'<a href="{href}"{cls}{CUR if key and key == active else ""}>{label}</a>'
@@ -1439,7 +1449,7 @@ def area(name, label, val, rows=2):
 
 
 def empty(title, text, button=True):
-    btn = '<div class="akce" style="justify-content:center;margin-top:16px"><a class="btn btn-hlavni" href="/#nahrat">' \
+    btn = '<div class="akce"><a class="btn btn-hlavni" href="/#nahrat">' \
           '+ Nahrát doklad</a></div>' if button else ""
     return f'<div class="karta prazdno">{EMPTY_SVG}<b>{title}</b>{text}{btn}</div>'
 
@@ -1694,7 +1704,7 @@ def item_page(admin, item_id, pref=None, open_kind=""):
     body = f"""<p><a href="/">← Zpět na věci</a></p><div class="detail"><div>
 <figure class="polaroid"><div class="visacka-foto"{kat(i['category'])}>{img}</div><figcaption>{E(i['category'] or '')}</figcaption>
 {event_stamp(state) or warranty_stamp(i['warranty_end'], i['purchase_date'])}</figure></div>
-<div class="detail-obsah"><div class="stitky">{chips}</div><h1 style="margin-top:12px">{E(i['name'])}</h1>
+<div class="detail-obsah"><div class="stitky">{chips}</div><h1>{E(i['name'])}</h1>
 {f'<p class="vyrazne">{E(i["description"])}</p>' if i['description'] else ''}{f'<p class="mute">{E(i["specs"])}</p>' if i['specs'] else ''}
 {link}{tip}{facts(rows)}
 <div class="akce"><a class="btn btn-hlavni" href="/soubor/{i['invoice_id']}" target="_blank">🧾 Ukázat doklad</a>
@@ -1794,40 +1804,53 @@ def invoice_page(admin, inv_id):
     delete = f"""<form class="nebezpecne-zona akce" method="post" action="/faktura/{v['id']}/smazat" onsubmit="return confirm('Smazat doklad i všechny věci z něj?')">
 <button class="btn btn-nebezpecne btn-mala">Smazat doklad i věci</button><span class="mute">Smaže se originál i všechny věci z něj.</span></form>""" \
         if admin else '<p class="mute sekce">Smazat doklad může jen správce (přihlášení ve Správě).</p>'
-    actions = f"""<div class="akce sekce" style="margin-top:20px">
-<form method="post" action="/faktura/{v['id']}/znovu" onsubmit="return confirm('Přečíst doklad znovu? Ruční úpravy věcí z něj se přepíšou.')"><button class="btn btn-tichy">Přečíst znovu</button></form></div>
-<details class="uprava sekce"><summary class="btn">✏️ Opravit doklad</summary>
+    actions = f"""<details class="uprava"><summary class="btn">✏️ Opravit doklad</summary>
 <form class="karta" method="post" action="/faktura/{v['id']}/upravit"><div class="mrizka-2">
 {field('merchant', 'Obchod', v['merchant'])}{field('merchant_ico', 'IČO', v['merchant_ico'])}{field('number', 'Číslo dokladu', v['number'])}
 {field('purchase_date', 'Datum nákupu', v['purchase_date'], 'date')}{field('total_vat', 'Celkem s DPH', v['total_vat'], 'number')}
 {field('total_novat', 'Celkem bez DPH', v['total_novat'], 'number')}</div>
 <div class="pole"><label id="f-osoba">Kdo doklad nahrál</label>{person_seg(persons, v['user_id'], 'f-osoba')}</div>
 <label class="zatrzitko"><input type="checkbox" name="prepocet" value="1" checked> Přepočítat konec záruky věcí podle data nákupu</label>
-<button class="btn btn-hlavni" style="margin-top:12px">Uložit</button></form></details>{delete}"""
+<button class="btn btn-hlavni">Uložit</button></form></details>{delete}"""
     cost = f' · čtení stálo {money(v["usd"], "USD", decimals=2)}' if v["usd"] and admin else ""
     if dup:
         state += (f'<div class="zprava info">Tenhle doklad už v šuplíku je jako <a href="/faktura/{dup}">starší doklad</a> '
                   '(stejný obchod i číslo). Jestli je nahraný omylem podruhé, ať ho správce smaže tlačítkem úplně dole.</div>')
     body = f"""<p><a href="/faktury">← Zpět na doklady</a></p>{state}<div class="detail">
-<div class="uctenka-obal">{receipt(v, [tuple(i) for i in items], link_items=True)}</div><div>
+<div class="uctenka-obal">{receipt(v, [tuple(i) for i in items], link_items=True)}</div><div class="detail-dokladu">
 <h1>{E(v['merchant'] or v['orig_name'] or 'Doklad')}</h1>
 <p class="mute">doklad {E(v['number'] or '–')} · koupeno {cz_date(v['purchase_date'])} · nahráno {cz_date(v['uploaded'])}{cost}</p>
 <dl class="fakta"><div><dt>Celkem s DPH</dt><dd class="velka">{money(v['total_vat'], v['currency'])}</dd></div>
 <div><dt>Celkem bez DPH</dt><dd>{money(v['total_novat'], v['currency'])}</dd></div>
 <div><dt>Věcí z dokladu</dt><dd>{len(items)}</dd></div><div><dt>Kdo nahrál</dt><dd>{E(v['owner'])}</dd></div></dl>
 <div class="akce"><a class="btn btn-hlavni" href="/soubor/{v['id']}" target="_blank">🧾 Ukázat originál</a>
-<a class="btn" href="/soubor/{v['id']}?dl=1">Stáhnout</a></div>{actions}</div></div>"""
+<a class="btn" href="/soubor/{v['id']}?dl=1">Stáhnout</a>
+<form method="post" action="/faktura/{v['id']}/znovu" onsubmit="return confirm('Přečíst doklad znovu? Ruční úpravy věcí z něj se přepíšou.')"><button class="btn btn-tichy">Přečíst znovu</button></form></div>{actions}</div></div>"""
     return page("Doklad", body, admin, refresh=v["state"] == "pending", active="doklady")
 
 
+def admin_shell(title, body, user, current="", head_extra=""):
+    links = (("/admin#aktualizace", "Aktualizace"), ("/admin#foundry", "Čtení dokladů"),
+             ("/admin#osoby", "Kdo nahrává doklady"), ("/admin#kategorie", "Kategorie"),
+             ("/admin/provoz", "Provoz"), ("/ucet", "Účet správce"))
+    current_attr = ' aria-current="page"'
+    menu = "".join(f'<a href="{href}"{current_attr if href == current else ""}>{label}</a>'
+                   for href, label in links)
+    return page(title, f'<div class="sprava"><nav class="sprava-menu" aria-label="Správa">{menu}</nav>'
+                f'<div class="sprava-obsah"><h1>{title}</h1><div>{body}</div></div></div>',
+                user, active="sprava", head_extra=head_extra)
+
+
 def account_page(user, msg=""):
-    body = f"""<p><a href="/admin">← Zpět na správu</a></p><h1>Účet správce</h1>{msg}<div class="karta karta-ucet"><p><b>{E(user['name'])}</b><br>
-<span class="mute">{E(user['email'])}</span></p><form method="post" action="/ucet">
+    body = f"""{msg}<div class="karta karta-dvoje"><div>
+<p><b>{E(user['name'])}</b><br><span class="mute">{E(user['email'])}</span></p>
+<p>E-mail změníš ve Správě <a href="/admin#osoba-{user['id']}">u své osoby</a>.</p>
+<form method="post" action="/odhlasit"><button class="btn">Odhlásit se</button></form></div>
+<form method="post" action="/ucet">
 <div class="pole"><label for="f-old">Současné heslo</label><input id="f-old" type="password" name="old" required autocomplete="current-password"></div>
 <div class="pole"><label for="f-new">Nové heslo</label><input id="f-new" type="password" name="new" minlength="8" required autocomplete="new-password"><small>Aspoň 8 znaků.</small></div>
-<button class="btn btn-hlavni">Změnit heslo</button></form></div>
-<form class="sekce" method="post" action="/odhlasit"><button class="btn">Odhlásit se</button></form>"""
-    return page("Účet", body, user, active="sprava")
+<button class="btn btn-hlavni">Změnit heslo</button></form></div>"""
+    return admin_shell("Účet správce", body, user, "/ucet")
 
 
 UPDATE_ROUTE = "/admin/aktualizace"
@@ -1837,8 +1860,10 @@ UPDATE_ANCHOR = "/admin#aktualizace"
 def release_notes(notes):
     chunks = []
     listed = False
-    for line in notes.splitlines() + [""]:
+    for line in notes.splitlines():
         line = line.strip().replace("**", "")
+        if not line:
+            continue
         bullet = line.startswith("- ")
         if bullet != listed:
             chunks.append("<ul>" if bullet else "</ul>")
@@ -1847,39 +1872,77 @@ def release_notes(notes):
             chunks.append(f"<li>{E(line[2:])}</li>")
         elif line.startswith("#"):
             chunks.append(f"<p><strong>{E(line.lstrip('# '))}</strong></p>")
-        elif line:
+        else:
             chunks.append(f"<p>{E(line)}</p>")
+    if listed:
+        chunks.append("</ul>")
     return "".join(chunks)
 
 
-def update_panel(offer, message, running):
-    if CODE is None:
-        return f'<p class="mute">Teď běží verze {E(VERSION)}. Tahle instalace se aktualizuje ručně.</p>'
-    releases = installed_releases()
-    status = read_update_status()
+def update_panel(offer, message, reload_url):
+    releases = installed_releases() if CODE is not None else []
+    status = read_update_status() if CODE is not None else {}
 
-    def button(action, label, version=None, question="", style=""):
+    def button(action, label, version=None, question="", variant=""):
         fields = f'<input type="hidden" name="version" value="{E(version)}">' if version else ""
         confirm = f' onsubmit="return confirm({E(json.dumps(question, ensure_ascii=False))})"' if question else ""
         return (f'<form method="post" action="{UPDATE_ROUTE}/{action}#aktualizace"{confirm}>'
-                f'{fields}<button class="btn{style}">{E(label)}</button></form>')
+                f'{fields}<button class="btn{variant}">{E(label)}</button></form>')
 
-    last = "–"
+    last, failure = "–", ""
     if status:
-        step = str(status.get("step", "–"))
-        step = {"kontrola": "kontrola vydání", "ověření kandidáta": "zkouška nové verze", "selftest": "zkouška nové verze",
-                "migrace": "úprava databáze", "aktivace": "přepnutí", "boot": "spuštění", "exec": "spuštění"}.get(step, step)
-        change = f'z {status.get("previous", "–")} na {status.get("version", "–")}'
-        last = f'Poslední aktualizace {cz_time(status.get("time"))} {change}'
-        if status.get("result") == "ok":
-            last += " proběhla v pořádku."
-        else:
-            reason = status.get("reason") or "neznámý důvod"
-            last += f" se nepovedla ({step}: {reason}). Podrobnosti jsou v Provozu."
+        previous, version, step = (status.get(k, "–") for k in ("previous", "version", "step"))
+        ok = status.get("result") == "ok"
+        last = f'{cz_time(status.get("time"))} · z {E(previous)} na {E(version)} ' + status_word(ok, "v pořádku" if ok else "nepovedla se")
+        if not ok:
+            try:
+                rollback = parse_version(version) < parse_version(previous)
+            except ValueError:
+                rollback = step == "návrat"
+            if step in ("kontrola", "stažení"):
+                reason = "novou verzi se nepodařilo stáhnout nebo ověřit"
+            elif step in ("příprava", "rozbalení", "ověření kandidáta", "selftest", "migrate"):
+                reason = "nová verze neprošla zkouškou"
+            elif step in ("přepnutí", "exec", "zápis výsledku", "boot", "start"):
+                reason = "nepodařilo se přepnout na novou verzi"
+            else:
+                reason = "nepodařilo se ji dokončit"
+            failure = (f"Návrat na {version} se nepovedl." if rollback
+                       else f"Aktualizace z {previous} na {version} se nepovedla: {reason}.")
+            failure = f'<p class="zprava chyba">{E(failure)} Dál běží verze {E(VERSION)}. Podrobnosti jsou v Provozu.</p>'
     actions = ""
-    if running:
-        actions = '<p class="zprava info">Probíhá aktualizace. Stránka se sama obnoví, nic nezavírej.</p>'
-    else:
+    if reload_url:
+        rid = getattr(REQUEST, "rid", "-")
+        actions = f"""<p class="zprava info">Probíhá aktualizace. Stránka se obnoví sama, jakmile nová verze naběhne (obvykle do minuty). Nic neobnovuj ani nezavírej.</p>
+<div id="aktualizace-ceka" hidden><p class="zprava info">Aktualizace trvá déle než obvykle. Počkej ještě chvíli, nebo stránku obnov. Výsledek uvidíš tady a podrobnosti v Provozu.</p></div>
+<script>
+(() => {{
+    let done = false;
+    const warning = setTimeout(() => {{
+        document.getElementById('aktualizace-ceka').hidden = false;
+        navigator.sendBeacon?.('/chyba-klienta', JSON.stringify({{
+            message: 'aktualizace: nová verze neodpověděla do 180 s (kód stránky {rid})',
+            page: '/admin', file: '', line: 0
+        }}));
+    }}, 180000);
+    async function poll() {{
+        if (done) return;
+        let health;
+        try {{
+            const response = await fetch('/health', {{cache:'no-store'}});
+            if (response.status !== 502 && response.status !== 503) health = await response.json();
+        }} catch {{ /* Server může být během restartu nedostupný. */ }}
+        if (!done && health?.updating === false) {{
+            done = true;
+            clearInterval(timer);
+            clearTimeout(warning);
+            location.replace({json.dumps(reload_url)});
+        }}
+    }}
+    const timer = setInterval(poll, 2000);
+}})();
+</script>"""
+    elif CODE is not None:
         actions = '<div class="akce">' + button("zkontrolovat", "Zkontrolovat novou verzi") + "</div>"
         if offer:
             version, notes = offer
@@ -1892,15 +1955,14 @@ def update_panel(offer, message, running):
                                   " btn-tichy") for v in releases if parse_version(v) < parse_version(VERSION))
         if rollback:
             actions += f'<div class="nebezpecne-zona akce">{rollback}</div>'
+    else:
+        actions = '<p class="mute">Tahle instalace se aktualizuje ručně.</p>'
+    rows = [("Běží verze", E(VERSION)), ("Uložené verze", E(", ".join(releases) or "–")), ("Poslední aktualizace", last)]
     return f"""<section class="sekce" id="aktualizace"><h2>Aktualizace</h2>
-<div class="karta karta-sprava">
-<p>Teď běží verze <b>{E(VERSION)}</b></p>
-{facts([("Uložené verze", E(", ".join(releases) or "–") + (" (ke starší se dá vrátit)" if any(parse_version(v) < parse_version(VERSION) for v in releases) else ""))])}
-{f'<p>{E(last)}</p>' if status else ''}
-{f'<p class="zprava info">{E(message)}</p>' if message else ''}{actions}</div></section>"""
+{message}<div class="karta karta-dvoje"><div>{facts(rows)}{failure}</div><div>{actions}</div></div></section>"""
 
 
-def admin_page(admin, msg="", foundry_msg="", update_offer=None, update_msg=""):
+def admin_page(admin, msg="", msg_target="", foundry_msg="", update_offer=None, update_msg=""):
     with db() as c:
         users = c.execute("""select u.*, (select count(*) from invoices where user_id=u.id) d, (select count(*) from items i
             join invoices v on v.id=i.invoice_id where v.user_id=u.id) n from users u order by u.active desc, u.name""").fetchall()
@@ -1908,31 +1970,44 @@ def admin_page(admin, msg="", foundry_msg="", update_offer=None, update_msg=""):
     tr = ""
     for u in users:
         me, uid = u["id"] == admin["id"], u["id"]
-        rename = f'<form method="post" action="/admin/uzivatel/{uid}/jmeno" class="radek-form"><input name="name" value="{E(u["name"])}" ' \
-                 'aria-label="Jméno" required maxlength="60"><button class="btn btn-mala">Přejmenovat</button></form>'
-        password, act = "", ""
+        anchor = f"osoba-{uid}"
+        path = f"/admin/uzivatel/{uid}"
+        name_id, email_id, pw_id = (f"{anchor}-{key}" for key in ("jmeno", "email", "heslo"))
+        rename = f"""<form method="post" action="{path}/jmeno#{anchor}" class="radek-pole">
+<label for="{name_id}">Jméno</label><input id="{name_id}" name="name" value="{E(u['name'])}" required maxlength="60">
+<button class="btn btn-mala">Přejmenovat</button></form>"""
+        creds, act = "", ""
         if not me:
-            act += (f'<form method="post" action="/admin/uzivatel/{uid}/aktivni"><button class="btn btn-mala">'
+            act += (f'<form method="post" action="{path}/aktivni#{anchor}"><button class="btn btn-mala">'
                     f'{"Skrýt ze seznamu" if u["active"] else "Vrátit do seznamu"}</button></form>')
         if u["is_admin"]:
-            password = (f'<form method="post" action="/admin/uzivatel/{uid}/heslo" class="radek-form"><input type="password" name="pw" minlength="8" '
-                        f'placeholder="nové heslo" aria-label="Nové heslo pro {E(u["name"])}" required autocomplete="new-password">'
-                        '<button class="btn btn-mala">Nastavit heslo</button></form>')
+            creds = f"""<form method="post" action="{path}/email#{anchor}" class="radek-pole">
+<label for="{email_id}">E-mail (přihlašovací jméno)</label>
+<input id="{email_id}" type="email" name="email" value="{E(u['email'])}" maxlength="254" required>
+<button class="btn btn-mala">Změnit e-mail</button></form>
+<form method="post" action="{path}/heslo#{anchor}" class="radek-pole">
+<label for="{pw_id}">Nové heslo</label><input id="{pw_id}" type="password" name="pw" minlength="8"
+ placeholder="aspoň 8 znaků" required autocomplete="new-password">
+<button class="btn btn-mala">Nastavit heslo</button></form>"""
             if not me:
-                act += (f'<form method="post" action="/admin/uzivatel/{uid}/spravce" onsubmit="return confirm(\'Odebrat správce? '
-                        f'Smaže se e-mail i heslo, osoba zůstane.\')"><button class="btn btn-tichy btn-mala">Odebrat správce</button></form>')
+                act += (f'<form method="post" action="{path}/spravce#{anchor}" onsubmit="return confirm(\'Odebrat správce? '
+                        'Smaže se e-mail i heslo, osoba zůstane.\')"><button class="btn btn-nebezpecne btn-mala">Odebrat správce</button></form>')
         else:
-            act += f"""<details><summary class="btn btn-tichy btn-mala">Udělat správcem</summary>
-<form method="post" action="/admin/uzivatel/{uid}/spravce" class="radek-form" style="margin-top:12px">
-<input type="email" name="email" placeholder="e-mail" aria-label="E-mail pro {E(u['name'])}" required>
-<input type="password" name="pw" minlength="8" placeholder="heslo" aria-label="Heslo pro {E(u['name'])}" required autocomplete="new-password">
-<button class="btn btn-mala">Uložit</button></form></details>"""
-        role = f' · správce <span class="mute">({E(u["email"])})</span>' if u["is_admin"] else ""
-        hidden = "" if u["active"] else ' <span class="r-chyba">· skrytá ze seznamu</span>'
-        tr += f"""<div class="karta karta-osoba"><b>{E(u['name'])}</b>{role}{hidden}
-<div class="mute">{pl(u['d'], 'doklad', 'doklady', 'dokladů')} · {pl(u['n'], 'věc', 'věci', 'věcí')}</div>
-{rename}{password}{f'<div class="akce">{act}</div>' if act else ''}</div>"""
-    ctr = "".join(f"""<tr><td><form method="post" action="/admin/kategorie/{k['id']}" class="radek-form">
+            act += f"""<details><summary class="btn btn-mala">Udělat správcem</summary>
+<form method="post" action="{path}/spravce#{anchor}">
+<div class="radek-pole"><label for="{email_id}">E-mail (přihlašovací jméno)</label>
+<input id="{email_id}" type="email" name="email" maxlength="254" required></div>
+<div class="radek-pole"><label for="{pw_id}">Heslo</label>
+<input id="{pw_id}" type="password" name="pw" minlength="8" placeholder="aspoň 8 znaků" required autocomplete="new-password">
+<button class="btn btn-mala">Udělat správcem</button></div></form></details>"""
+        role = '<span class="stitek">správce</span>' if u["is_admin"] else ""
+        email = f'<span class="mute">{E(u["email"])}</span>' if u["is_admin"] else ""
+        hidden = "" if u["active"] else '<span class="stitek">skrytá ze seznamu</span>'
+        tr += f"""<div class="karta karta-osoba" id="{anchor}">{msg if msg_target == anchor else ''}
+<header class="osoba-hlava"><b>{E(u['name'])}</b>{role}{hidden}{email}
+<span class="mute">{pl(u['d'], 'doklad', 'doklady', 'dokladů')} · {pl(u['n'], 'věc', 'věci', 'věcí')}</span></header>
+{rename}{creds}{f'<div class="akce akce-veci">{act}</div>' if act else ''}</div>"""
+    ctr = "".join(f"""<tr><td><form method="post" action="/admin/kategorie/{k['id']}#kategorie" class="radek-form">
 <input name="name" value="{E(k['name'])}" aria-label="Název kategorie" required><button class="btn btn-mala">Přejmenovat</button></form></td>
 <td class="mute">{pl(k['n'], 'věc', 'věci', 'věcí')}</td></tr>""" for k in cats)
     config, sources = settings()
@@ -1968,25 +2043,30 @@ def admin_page(admin, msg="", foundry_msg="", update_offer=None, update_msg=""):
 <input id="f-foundry-key" name="AZURE_FOUNDRY_KEY" type="password" autocomplete="new-password">
 {'<small>Nech prázdné a zůstane dosavadní klíč.</small>' if key else ''}</div>
 {selects}<button class="btn btn-hlavni">Ověřit a uložit</button></form>"""
-    running = CODE is not None and UPDATE_LOCK.locked()
-    body = f"""<div class="sekce-hlava"><h1>Správa</h1><a class="btn" href="/admin/provoz">📋 Provoz a log</a></div>{msg}
-{update_panel(update_offer, update_msg, running)}
-<section class="sekce" id="foundry"><h2>Čtení dokladů</h2>{foundry_msg}
-<div class="karta karta-sprava">{facts(rows)}{editor}</div></section>
-<section class="sekce"><h2>Kdo nahrává doklady</h2><p class="mute">Tyhle osoby se nabízí při nahrání dokladu. Skrytá osoba
-se nenabízí, její doklady a věci zůstanou. Do Správy se přihlašuje jen správce.</p>{tr}</section>
-<section class="sekce"><h2>Přidat osobu</h2><form class="karta karta-pridat" method="post" action="/admin/uzivatel">
-{field('name', 'Jméno', '', hint='Tak, jak se má ukázat při nahrávání, třeba „Jana“.')}
-<details class="sekce" style="margin-top:8px"><summary class="btn btn-tichy btn-mala">Bude to správce?</summary>
-{field('email', 'E-mail (přihlašovací jméno)', '', 'email')}
-<div class="pole"><label for="f-pw">Heslo</label><input id="f-pw" type="password" name="pw" minlength="8" autocomplete="new-password"><small>Aspoň 8 znaků. Vyplň jen u správce, ostatní heslo nepotřebují.</small></div></details>
-<button class="btn btn-hlavni" style="margin-top:12px">Přidat</button></form></section>
-<section class="sekce"><h2>Kategorie</h2><div style="overflow-x:auto"><table class="tabulka"><tr><th>Název</th><th>Věcí</th></tr>{ctr}</table></div>
-<form method="post" action="/admin/kategorie" class="radek-form" style="margin-top:14px"><input name="name" placeholder="nová kategorie" aria-label="Nová kategorie" required>
-<button class="btn">Přidat</button></form></section>"""
     # Stejná cesta s kotvou nestačí: prohlížeč může zůstat ve starém dokumentu.
-    refresh = UPDATE_ANCHOR.replace("#", f"?reload={secrets.token_hex(8)}#", 1) if running else False
-    return page("Správa", body, admin, refresh=refresh, active="sprava")
+    running = CODE is not None and UPDATE_RUNNING.is_set()
+    reload_url = UPDATE_ANCHOR.replace("#", f"?reload={secrets.token_hex(8)}#", 1) if running else ""
+    noscript = f'<noscript><meta http-equiv="refresh" content="30; url={E(reload_url)}"></noscript>' if reload_url else ""
+    body = f"""{update_panel(update_offer, update_msg, reload_url)}
+<section class="sekce" id="foundry"><h2>Čtení dokladů</h2>{foundry_msg}
+<div class="karta karta-dvoje"><div>{facts(rows)}</div>{editor}</div></section>
+<section class="sekce" id="osoby"><h2>Kdo nahrává doklady</h2>
+{msg if msg_target.startswith('osoba-') and not any(msg_target == f"osoba-{u['id']}" for u in users) else ''}
+<p class="mute">Tyhle osoby se nabízí při nahrání dokladu. Skrytá osoba
+se nenabízí, její doklady a věci zůstanou. Do Správy se přihlašuje jen správce.</p>{tr}
+<form class="karta karta-pridat" id="pridat-osobu" method="post" action="/admin/uzivatel#pridat-osobu">
+{msg if msg_target == 'pridat-osobu' else ''}<h3>Přidat osobu</h3>
+{field('name', 'Jméno', '', hint='Tak, jak se má ukázat při nahrávání, třeba „Jana“.')}
+<details><summary class="btn btn-tichy btn-mala">Bude to správce?</summary><div class="mrizka-2">
+{field('email', 'E-mail (přihlašovací jméno)', '', 'email')}
+<div class="pole"><label for="f-pw">Heslo</label><input id="f-pw" type="password" name="pw" minlength="8" autocomplete="new-password"><small>Aspoň 8 znaků. Vyplň jen u správce, ostatní heslo nepotřebují.</small></div></div></details>
+<button class="btn btn-hlavni">Přidat</button></form></section>
+<section class="sekce" id="kategorie"><h2>Kategorie</h2>{msg if msg_target == 'kategorie' else ''}
+<div class="tabulka-obal"><table class="tabulka"><tr><th>Název</th><th>Věcí</th></tr>{ctr}
+<tr><td><form method="post" action="/admin/kategorie#kategorie" class="radek-form">
+<input name="name" placeholder="Nová kategorie" aria-label="Nová kategorie" required><button class="btn btn-mala">Přidat</button>
+</form></td><td></td></tr></table></div></section>"""
+    return admin_shell("Správa", body, admin, head_extra=noscript)
 
 
 CHECK_FAILURES = {}
@@ -2048,12 +2128,11 @@ def checks():
 def ops_page(user, query):
     """Provoz pro správce: stavy faktur, věci bez fotky, náklady LLM a konec logu (nejnovější nahoře)."""
     results, _ = checks()
-    labels = {"db": "Databáze", "dirs": "Úložiště dokladů a fotek", "foundry": "Čtení dokladů", "disk": "Volné místo"}
-    status_rows = [("Verze", E(VERSION))]
+    labels = {"db": "Databáze", "dirs": "Úložiště dokladů a fotek", "disk": "Volné místo"}
+    status_rows = [("Verze", E(VERSION)), ("Spuštěno", cz_time(STARTED))]
+    status_rows.extend((labels[key], status_word(ok, value)) for key, ok, value in results if key in labels)
     if UPDATE_API != GITHUB_API:
         status_rows.append(("Zdroj aktualizací", status_word(False, "Aktualizace se hledají v testovacím zdroji, ne na GitHubu")))
-    status_rows.extend((labels[key], reading_status(ok, value) if key == "foundry" else status_word(ok, value))
-                       for key, ok, value in results)
     only, since, text = (query.get(key, [""])[0] for key in ("jen", "od", "text"))
     since = dt.date.fromisoformat(since).isoformat() if date_or_none(since) else ""
     text = text.strip()[:300]
@@ -2082,7 +2161,9 @@ def ops_page(user, query):
     except OSError:
         entries.clear()
     rows = "".join(f'<div class="{cls}">{E(line)}</div>' for line, cls in reversed(entries))
-    status_rows.append(("Čtení dokladů dnes", f'{money(spent, "USD", decimals=2)} z denního stropu {money(daily_limit(), "USD")}'))
+    reading = [("Stav", reading_status(ok, value)) for key, ok, value in results if key == "foundry"]
+    reading.extend([("Dnes", f'{money(spent, "USD", decimals=2)} z denního stropu {money(daily_limit(), "USD")}'),
+                    ("Tento měsíc", money(cost[1], "USD", decimals=2)), ("Celkem", money(cost[0], "USD", decimals=2))])
     key = settings(warn=False)[0]["AZURE_FOUNDRY_KEY"]
     err = ""
     for r in errs:
@@ -2092,27 +2173,26 @@ def ops_page(user, query):
         err += (f'<li><a href="/faktura/{r["id"]}">{E(r["orig_name"] or str(r["id"]))}</a> ({E(r["name"])}): '
                 f'{E(invoice_error(r["error"]))}<small><code>{E(redact_diagnostic(raw))}</code></small></li>')
     ni = "".join(f'<li><a href="/vec/{r["id"]}">{E(r["name"])}</a></li>' for r in noimg)
-    body = f"""<p><a href="/admin">← Zpět na správu</a></p><h1>Provoz</h1>
-<section class="karta karta-sprava"><h2>Stav aplikace</h2>{facts(status_rows)}
-<p class="mute">Spuštěno {cz_time(STARTED)}</p></section>
+    body = f"""<section class="sekce"><h2>Stav aplikace</h2>
+<div class="karta karta-dvoje"><div><h3>Aplikace</h3>{facts(status_rows)}</div>
+<div><h3>Čtení dokladů</h3>{facts(reading)}</div></div>
 <div class="prehled"><div><b>{states.get('ok', 0)}</b><span>dokladů přečteno</span></div>
 <div><b>{states.get('pending', 0)}</b><span>čte se právě</span></div>
 <div><b class="{'r-chyba' if errs else ''}">{states.get('error', 0)}</b><span>nepřečteno (chyba)</span></div>
-<div><b>{len(noimg)}</b><span>věcí bez fotky</span></div>
-<div><b>{money(cost[1], 'USD', decimals=2)}</b><span>čtení tento měsíc</span></div><div><b>{money(cost[0], 'USD', decimals=2)}</b><span>čtení celkem</span></div></div>
+<div><b>{len(noimg)}</b><span>věcí bez fotky</span></div></div></section>
 {f'<section class="sekce"><h2>Doklady s chybou</h2><div class="karta"><ul class="chyby-dokladu">{err}</ul></div></section>' if errs else ''}
 {f'<section class="sekce"><h2>Věci bez fotky</h2><div class="karta"><ul class="veci-bez-fotky">{ni}</ul></div></section>' if noimg else ''}
-<section class="sekce"><h2>Záznam událostí (log)</h2>
-<form action="/admin/provoz" method="get">
-<div class="mrizka-2">{field('od', 'Od data', since, 'date')}{field('text', 'Text nebo kód chyby', text)}</div>
+<section class="sekce" id="log"><h2>Záznam událostí</h2>
+<form class="karta" action="/admin/provoz#log" method="get">
+<div class="filtr-pole">{field('od', 'Od data', since, 'date')}{field('text', 'Text nebo kód chyby', text)}
 <fieldset class="pole filtr-logu"><legend>Co ukázat</legend><div class="segment">
 <label><input type="radio" name="jen" value=""{"" if only else " checked"}><span>Vše</span></label>
 <label><input type="radio" name="jen" value="chyby"{" checked" if only else ""}><span>Jen varování a chyby</span></label>
-</div></fieldset><div class="akce"><button class="btn btn-hlavni">Ukázat</button>
+</div></fieldset></div><div class="akce"><button class="btn btn-hlavni">Ukázat</button>
 <a class="btn" href="/admin/provoz/log">Stáhnout celý log</a></div></form>
 <div class="log">{rows or 'Žádné záznamy pro tento filtr.'}</div>
 <p class="mute">Celý záznam je v souboru <code>app.log</code> ve složce s daty (v Dockeru <code>/data/app.log</code>).</p></section>"""
-    return page("Provoz", body, user, active="sprava")
+    return admin_shell("Provoz", body, user, "/admin/provoz")
 
 
 def login_page(msg="", setup=False):
@@ -2122,14 +2202,14 @@ Tahle stránka se ukáže jen jednou, potom se správce jen přihlašuje.</p>
     hint = "Aspoň 8 znaků." if setup else "Přihlášení je jen pro správce. Věci a doklady najdeš i bez něj."
     remember = "" if setup else ('<label class="zatrzitko"><input type="checkbox" name="zapamatovat" value="1" checked>'
                                  ' Zůstat přihlášený na tomhle zařízení</label>')
-    back = "" if setup else '<p style="text-align:center;margin-top:24px"><a href="/">← Zpět na věci</a></p>'
+    back = "" if setup else '<p class="prihlaseni-zpet"><a href="/">← Zpět na věci</a></p>'
     body = f"""<form class="cedulka" method="post" action="{'/prvni-spusteni' if setup else '/prihlasit'}">
 <div class="logo"><img src="/static/logo.svg" alt=""><span><b>Nákupy</b><small>rodinný šuplík</small></span></div>{msg}
 {extra}<div class="pole"><label for="f-email">E-mail</label><input id="f-email" type="email" name="email" required autocomplete="username"{'' if setup else ' autofocus'}></div>
 <div class="pole"><label for="f-pw">Heslo</label><input id="f-pw" type="password" name="pw" required
 autocomplete="{'new-password' if setup else 'current-password'}"{' minlength="8"' if setup else ''}>
 <small>{hint}</small></div>{remember}
-<button class="btn btn-hlavni" style="margin-top:12px">{'Založit správce' if setup else 'Otevřít Správu'}</button></form>{back}"""
+<button class="btn btn-hlavni">{'Založit správce' if setup else 'Otevřít Správu'}</button></form>{back}"""
     return page("První spuštění" if setup else "Přihlášení", body, bare=True)
 
 
@@ -2320,7 +2400,8 @@ class H(BaseHTTPRequestHandler):
             results, pending = checks()
             flags = {key: ok for key, ok, _ in results}
             status = "fail" if not (flags["db"] and flags["dirs"]) else "ok" if all(flags.values()) else "warn"
-            body = json.dumps({"status": status, "checks": flags, "pending": pending, "since": STARTED, "version": VERSION})
+            body = json.dumps({"status": status, "checks": flags, "pending": pending, "since": STARTED,
+                               "version": VERSION, "updating": CODE is not None and UPDATE_RUNNING.is_set()})
             return self.send(503 if status == "fail" else 200, body.encode(), "application/json", cache="no-store")
         m = re.fullmatch(r"/static/((?:fonts/)?[\w-]+\.(css|svg|woff2))", u.path)  # [\w-] = bez teček a lomítek, žádné ../
         if m:
@@ -2343,7 +2424,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/ucet":
             return self.html(account_page(self.user))
         if u.path == "/admin":
-            updating = CODE is not None and UPDATE_LOCK.locked()
+            updating = CODE is not None and UPDATE_RUNNING.is_set()
             self.html(admin_page(self.user))
             if updating:
                 UPDATE_PAGE_SENT.set()
@@ -2512,7 +2593,7 @@ class H(BaseHTTPRequestHandler):
         if headers:
             return self.send(303, loc="/admin", headers=headers)
         FAILS[ip].append(time.time())
-        log.warning("přihlášení: neúspěch pro %r z %s", form.get("email", "")[:100], ip)
+        log.warning("přihlášení: neúspěch z %s", ip)
         self.html(login_page('<p class="zprava chyba">Špatný e-mail nebo heslo.</p>'), 401)
 
     def route(self, path, form):
@@ -2704,7 +2785,7 @@ class H(BaseHTTPRequestHandler):
 
         def refuse(message, status=409):
             update_step(VERSION, action, "odmítnuto", message, logging.WARNING)
-            return self.problem(status, "Aktualizaci jsem nespustil", message, back="/admin#aktualizace")
+            return self.html(admin_page(self.user, update_msg=f'<p class="zprava chyba">{E(message)}</p>'), status)
 
         if action == "zkontrolovat":
             if UPDATE_LOCK.locked():
@@ -2712,13 +2793,13 @@ class H(BaseHTTPRequestHandler):
             try:
                 version, release = latest_release()
                 if parse_version(version) <= parse_version(VERSION):
-                    return self.html(admin_page(self.user, update_msg=f"Máš nejnovější verzi ({VERSION})."))
+                    return self.html(admin_page(self.user, update_msg=f'<p class="zprava info">Máš nejnovější verzi ({E(VERSION)}).</p>'))
                 notes = release.get("body")
                 notes = notes[:4000].encode("utf-8", "replace").decode("utf-8") if isinstance(notes, str) else ""
                 return self.html(admin_page(self.user, update_offer=(version, notes)))
             except Exception as exc:
                 update_step(VERSION, "kontrola", "selhalo", type(exc).__name__, logging.WARNING)
-                return self.html(admin_page(self.user, update_msg="Nepodařilo se zjistit, jestli je nová verze. Zkus to později. Podrobnosti jsou v Provozu."), 502)
+                return self.html(admin_page(self.user, update_msg='<p class="zprava chyba">Nepodařilo se zjistit, jestli je nová verze. Zkus to později. Podrobnosti jsou v Provozu.</p>'), 502)
         rollback = action == "vratit"
         version = form.get("version")
         try:
@@ -2741,6 +2822,7 @@ class H(BaseHTTPRequestHandler):
                     return refuse("Nejdřív nech doběhnout rozpracované doklady.")
             log.info("aktualizace: %s %s → %s, %s", action, VERSION, version, self.who())
             UPDATE_PAGE_SENT.clear()
+            UPDATE_RUNNING.set()
             try:
                 self.send(303, loc=UPDATE_ANCHOR)
             finally:
@@ -2748,6 +2830,7 @@ class H(BaseHTTPRequestHandler):
                 started = True
         finally:
             if not started:
+                UPDATE_RUNNING.clear()
                 UPDATE_LOCK.release()
 
     def admin(self, path, form):
@@ -2835,8 +2918,30 @@ class H(BaseHTTPRequestHandler):
         if not m:
             return self.html(None)
         kind, oid, action = m.group(1), m.group(2) and int(m.group(2)), m.group(3)
-        me, msg = self.user["id"], '<p class="zprava">Uloženo.</p>'
+        me, msg, status = self.user["id"], '<p class="zprava">Uloženo.</p>', 200
+        target = "kategorie" if kind == "kategorie" else f"osoba-{oid}" if oid else "pridat-osobu"
         log.info("správa: správce %s, %s %s %s", me, kind, oid or "nový", action or "")
+        if kind == "uzivatel" and action == "email":
+            if oid is None:
+                return self.html(None)
+            try:
+                email = admin_email(form.get("email"))
+            except ValueError as exc:
+                reason, detail = "neplatný", str(exc)
+            else:
+                try:
+                    with db() as c:
+                        changed = c.execute("update users set email=? where id=? and is_admin=1", (email, oid)).rowcount
+                except sqlite3.IntegrityError:
+                    reason, detail = "duplicita", EMAIL_IN_USE
+                else:
+                    if changed:
+                        log.info("správa: správce %s změnil e-mail správce %s", me, oid)
+                        msg = f'<p class="zprava">E-mail je uložený. Správce se teď přihlašuje adresou {E(email)}.</p>'
+                        return self.html(admin_page(self.user, msg, target))
+                    reason, detail = "nesprávce", "E-mail má jen správce. Nejdřív ho udělej správcem."
+            log.warning("správa: správce %s nezměnil e-mail správce %s (%s)", me, oid, reason)
+            return self.html(admin_page(self.user, f'<p class="zprava chyba">{E(detail)}</p>', target))
         with db() as c:
             try:
                 if kind == "uzivatel" and not oid:
@@ -2874,9 +2979,12 @@ class H(BaseHTTPRequestHandler):
                     else:
                         c.execute("insert into categories(name) values(?)", (form["name"].strip()[:60],))
             except sqlite3.IntegrityError:
-                detail = f'Kategorie „{form["name"].strip()[:60]}“ už existuje.' if kind == "kategorie" else "Tenhle e-mail už používá jiný správce."
+                detail = f'Kategorie „{form["name"].strip()[:60]}“ už existuje.' if kind == "kategorie" else EMAIL_IN_USE
                 msg = f'<p class="zprava chyba">{E(detail)}</p>'
-        self.html(admin_page(self.user, msg))
+            except (ValueError, KeyError) as exc:
+                log.warning("správa: správce %s, %s %s %s: %s", me, kind, oid or "nový", action or "", type(exc).__name__)
+                msg, status = f'<p class="zprava chyba">{E(form_error(exc))}</p>', 400
+        self.html(admin_page(self.user, msg, target), status)
 
     def log_message(self, *a):
         pass
@@ -2889,8 +2997,8 @@ def selftest():
     global DATA
     source = Path(__file__).read_text(encoding="utf-8")
     for attr in re.finditer(r"""\bstyle\s*=\s*(["'])(.*?)\1""", source, re.I | re.S):
-        declarations = re.sub(r"(?:^|;)\s*--(?:kat|zbyva)\s*:[^;]*", "", attr[2])
-        assert not re.search(r"(?:^|;)\s*(?:(?:min-|max-)?width|[\w-]*color)\s*:|#", declarations, re.I), attr[0]
+        assert re.fullmatch(r"--(?:kat|zbyva):[^;]+;?", attr[2]), attr[0]
+    assert release_notes("- První\n\n- Druhá\n\n") == "<ul><li>První</li><li>Druhá</li></ul>"
     DATA = tempfile.mkdtemp()
     with patch.dict(os.environ, {}, clear=True), \
             patch.object(sys.modules[__name__], "ENV_FILE", ""), \
@@ -2981,13 +3089,14 @@ def selftest():
                 raise AssertionError(f"jméno {bad!r} mělo být odmítnuto")
             except ValueError:
                 pass
-        for bad in (("", "dlouheheslo"), ("x@y", "kratke")):
+        for bad in (("", "dlouheheslo"), ("a b@x", "dlouheheslo"), ("x" * 253 + "@y", "dlouheheslo"), ("x@y", "kratke")):
             try:
                 admin_creds(*bad)
                 raise AssertionError(f"údaje správce {bad!r} měly být odmítnuty")
             except ValueError:
                 pass
         assert admin_creds(" X@Y.cz ", "dlouheheslo")[0] == "x@y.cz"
+        assert len(admin_email("x" * 252 + "@y")) == 254
         t = new_session(c, a)
         assert session_user(c, t)["id"] == a and session_user(c, "spatny") is None
         assert session_user(c, new_session(c, b)) is None  # přihlášení platí jen pro správce
@@ -3181,13 +3290,43 @@ def selftest_http(person, item, inv):
                 assert s == 409 and "rozpracované doklady" in body
             assert req(UPDATE_ROUTE + "/spustit", {"version": VERSION}, cookie=ck)[0] == 400
             with UPDATE_LOCK:
-                refresh = r'http-equiv="refresh" content="15; url=(/admin\?reload=[0-9a-f]{16})#aktualizace"'
-                first = re.search(refresh, req("/admin", cookie=ck)[2])
-                assert first
-                second = re.search(refresh, req(first[1], cookie=ck)[2])
-                assert second and second[1] != first[1]
+                assert "Probíhá aktualizace." not in req("/admin", cookie=ck)[2]
+                assert json.loads(req("/health")[2])["updating"] is False
                 assert req(UPDATE_ROUTE + "/spustit", {"version": offered}, cookie=ck)[0] == 409
-            assert 'http-equiv="refresh"' not in req(second[1], cookie=ck)[2]
+            queued = threading.Event()
+            with contextlib.closing(db()) as c, c:
+                c.execute("update invoices set state='ok' where state='pending'")
+            with patch.object(sys.modules[__name__], "active_release", return_value=VERSION), \
+                    patch.object(sys.modules[__name__], "bg", side_effect=lambda *args: queued.set()) as worker:
+                s, h, _ = req(UPDATE_ROUTE + "/spustit", {"version": offered}, cookie=ck)
+                assert s == 303 and h["Location"] == UPDATE_ANCHOR
+                assert queued.wait(2)
+                worker.assert_called_once_with(update_worker, offered, False)
+            try:
+                assert UPDATE_LOCK.locked() and UPDATE_RUNNING.is_set()
+                assert json.loads(req("/health")[2])["updating"] is True
+                with patch.object(sys.modules[__name__], "CODE", None):
+                    assert json.loads(req("/health")[2])["updating"] is False
+                refresh = r'<noscript><meta http-equiv="refresh" content="30; url=(/admin\?reload=[0-9a-f]{16}#aktualizace)"></noscript>'
+                _, h, body = req("/admin", cookie=ck)
+                first = re.search(refresh, body)
+                assert first and body.count('http-equiv="refresh"') == 1
+                assert "Probíhá aktualizace." in body and "fetch('/health', {cache:'no-store'})" in body
+                assert f'location.replace("{first[1]}")' in body and UPDATE_PAGE_SENT.wait(2)
+                assert 'id="aktualizace-ceka" hidden' in body and "}, 180000);" in body
+                assert body.count("navigator.sendBeacon?.('/chyba-klienta'") == 1
+                assert f"neodpověděla do 180 s (kód stránky {h['X-Request-Id']})" in body
+                second = re.search(refresh, req(first[1].split("#")[0], cookie=ck)[2])
+                assert second and second[1] != first[1]
+            finally:
+                with patch.object(sys.modules[__name__], "update_failure") as failed:
+                    latest.side_effect = RuntimeError("selftest: selhání aktualizace")
+                    update_worker(offered, False)
+                    failed.assert_called_once()
+            assert not UPDATE_LOCK.locked() and not UPDATE_RUNNING.is_set()
+            assert json.loads(req("/health")[2])["updating"] is False
+            body = req(second[1].split("#")[0], cookie=ck)[2]
+            assert 'http-equiv="refresh"' not in body and "fetch('/health'" not in body
         assert req("/admin/uzivatel", {"name": "Jana"}, cookie=ck)[0] == 200
         assert req("/admin/uzivatel", {"name": "Jana"}, cookie=ck)[0] == 400  # stejné jméno podruhé
         jana = count("select id from users where name='Jana'")
@@ -3425,6 +3564,54 @@ def selftest_http(person, item, inv):
                 assert "krok model, model gpt-6.2-sol, HTTP 404, error.code=DeploymentNotFound, error.type=-" in logged
                 assert all(v not in logged for v in (key, rejected, "A1B2", "X9Y8", creds["pw"]))
                 selftest_ops(req, base, ck, uid)
+
+                with db() as c:
+                    other = set_admin("druhy@example.invalid", "Druhý správce", creds["pw"], c)
+                    regular = c.execute("insert into users(name) values('Osoba')").lastrowid
+                email_route = f"/admin/uzivatel/{uid}/email"
+                new_email = "novy@example.invalid"
+                form = {"email": f" {new_email.upper()} "}
+                s, h, _ = req(email_route, form)
+                assert s == 303 and h["Location"] == "/prihlasit"
+                assert req(email_route, form, cookie=ck, origin="http://zly.example")[0] == 403
+                assert count("select email from users where id=?", uid) == creds["email"]
+                warnings = []
+                for target, email, reason, detail in (
+                    (uid, "ne platny@example.invalid", "neplatný", "Zadej celou e-mailovou adresu"),
+                    (uid, " DRUHY@EXAMPLE.INVALID ", "duplicita", EMAIL_IN_USE),
+                    (regular, new_email, "nesprávce", "E-mail má jen správce. Nejdřív ho udělej správcem."),
+                ):
+                    s, h, body = req(f"/admin/uzivatel/{target}/email", {"email": email}, cookie=ck)
+                    assert s == 200 and '<p class="zprava chyba">' + detail in body
+                    warnings.append(f"WARNING [{h['X-Request-Id']}] správa: správce {uid} nezměnil e-mail správce {target} ({reason})")
+                assert count("select email from users where id=?", uid) == creds["email"]
+                assert count("select email from users where id=?", regular) is None
+
+                second_email = "druhy-novy@example.invalid"
+                success = []
+                for target, email, data in ((uid, new_email, form), (other, second_email, {"email": second_email})):
+                    before_pw = count("select pw from users where id=?", target)
+                    s, h, body = req(f"/admin/uzivatel/{target}/email", data, cookie=ck)
+                    assert s == 200 and "Set-Cookie" not in h
+                    assert f"E-mail je uložený. Správce se teď přihlašuje adresou {email}." in body
+                    assert count("select email from users where id=?", target) == email
+                    assert count("select pw from users where id=?", target) == before_pw
+                    success.append(f"INFO [{h['X-Request-Id']}] správa: správce {uid} změnil e-mail správce {target}")
+                assert req("/ucet", cookie=ck)[0] == 200 and count("select count(*) from sessions where user_id=?", uid) == 1
+                assert req("/prihlasit", {"email": creds["email"], "pw": creds["pw"]})[0] == 401
+                assert req("/prihlasit", {"email": new_email, "pw": creds["pw"]})[0] == 303
+                reset_pw = "nove-testovaci-heslo"
+                run = subprocess.run([sys.executable, __file__, "--admin", new_email], text=True, capture_output=True,
+                                     input=f"{reset_pw}\n{reset_pw}\n", start_new_session=True, timeout=10,
+                                     env={"NAKUPY_DATA": scratch, "FOUNDRY_ENV_FILE": os.devnull})
+                assert run.returncode == 0 and "odhlášeno 2 relací" in run.stdout
+                assert req("/ucet", cookie=ck)[0] == 303 and count("select count(*) from sessions where user_id=?", uid) == 0
+                assert req("/prihlasit", {"email": new_email, "pw": reset_pw})[0] == 303
+                logged = Path(scratch, "app.log").read_text(encoding="utf-8")
+                assert all(message in logged for message in warnings + success)
+                assert "správa: správce %s, uzivatel %s email" % (uid, uid) in logged
+                assert all(value not in logged for value in (creds["email"], new_email, second_email, "druhy@example.invalid",
+                                                              "ne platny@example.invalid", creds["pw"], reset_pw))
             finally:
                 log.removeHandler(capture)
                 log.setLevel(previous_level)
@@ -3447,7 +3634,8 @@ def selftest_ops(req, base, cookie, uid):
         s, h, body = req("/health")
         assert s == http and h.get_content_type() == "application/json"
         flags = dict.fromkeys(("db", "dirs", "foundry", "disk"), True) | (checks or {})
-        assert json.loads(body) == {"status": status, "checks": flags, "pending": pending, "since": STARTED, "version": VERSION}
+        assert json.loads(body) == {"status": status, "checks": flags, "pending": pending,
+                                    "since": STARTED, "version": VERSION, "updating": False}
 
     # Falešné Foundry z předchozího testu; disk a čas jsou deterministické, žádná vnější síť.
     clock = [1000]
@@ -3538,7 +3726,7 @@ def selftest_ops(req, base, cookie, uid):
     url = f"{ops}?jen=chyby&text={report_id.upper()}"
     s, _, body = req(url, cookie=cookie)
     assert s == 200 and hist in body and f"[{report_id}] prohlížeč: f3-test &lt;detail&gt;" in body
-    assert "Spuštěno " in body and body.count("prohlížeč:") == 1
+    assert "<dt>Spuštěno</dt>" in body and body.count("prohlížeč:") == 1
     assert f"<dt>Verze</dt><dd>{VERSION}" in body and "0,00\u00a0USD z denního stropu 5\u00a0USD" in body
     s, _, body = req(url + f"&od={dt.date.today().isoformat()}", cookie=cookie)
     assert s == 200 and hist not in body and body.count("prohlížeč:") == 1

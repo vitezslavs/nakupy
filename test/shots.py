@@ -2,7 +2,7 @@
 Před založením správce: python3 test/shots.py --first-run [base] [složka] (bez hesla, nic nemění).
 Původní režim: 1440 a 375 px, snímky, konzole, HTTP a přetečení dokumentu.
 Vzorek: přidej --sample [--first-base http://127.0.0.1:8199] [--update-offer].
-Režim vzorku měří všechny čtyři šířky a uloží findings.json; --update-offer vyžaduje místní falešné API.
+Režim vzorku měří šest šířek a uloží findings.json; --update-offer vyžaduje místní falešné API.
 Veřejné stránky (PAGES) jdou bez přihlášení, pak přihlášení správce a stránky Správy (ADMIN)."""
 import argparse
 from collections import Counter
@@ -311,6 +311,168 @@ MEASURE = r"""({admin, width}) => {
     return findings;
 }"""
 
+LAYOUT = r"""({width, menuPaths}) => {
+    const findings = [];
+    const add = (type, detail) => findings.push({type, detail});
+    const main = document.querySelector('main');
+    const rect = e => e.getBoundingClientRect();
+    const css = e => getComputedStyle(e);
+    const px = v => `${v.toFixed(1)} px`;
+    const visible = e => !e.closest('.vh, details:not([open]) > :not(summary)') &&
+        e.checkVisibility({visibilityProperty: true, opacityProperty: true}) &&
+        rect(e).width > 0 && rect(e).height > 0;
+    const select = (selector, root = main) => [...root.querySelectorAll(selector)].filter(visible);
+    const text = e => (e.innerText || e.getAttribute('aria-label') || e.name || '').trim().replace(/\s+/g, ' ');
+    const label = e => `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}${[...e.classList].map(c => '.' + c).join('')}` +
+        ` "${text(e).slice(0, 64)}"`;
+    const pair = (a, b) => `${label(a)} × ${label(b)}`;
+    const rawText = e => [...e.childNodes].filter(n => n.nodeType === Node.TEXT_NODE && n.data.trim());
+    const range = document.createRange();
+    const ownInk = e => rawText(e).flatMap(n => {
+        range.setStart(n, n.data.search(/\S/));
+        range.setEnd(n, n.data.trimEnd().length);
+        return [...range.getClientRects()].filter(r => r.width > .5);
+    });
+    const ink = e => [e, ...select('*', e)].flatMap(ownInk);
+    const inkLeft = boxes => Math.min(...boxes.map(r => r.left));
+    const content = e => {
+        const r = rect(e), s = css(e);
+        return {left: r.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft),
+                width: e.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)};
+    };
+    const dx = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const dy = (a, b) => Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    const pairs = (elements, check) => {
+        const boxes = elements.map(e => [e, rect(e)]);
+        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+            const [a, ar] = boxes[i], [b, br] = boxes[j];
+            if (!a.contains(b) && !b.contains(a)) check(a, b, ar, br);
+        }
+    };
+
+    const block = '.karta, .fakta, .prehled > *, .tabulka, .log, .zprava, .tiskarna, .btn';
+    pairs(select(block), (a, b, ar, br) => {
+        const min = a.matches('.btn') && b.matches('.btn') ? 8 : 12;
+        if (dx(ar, br) > .5 && -dy(ar, br) < min)
+            add('block-gap', `${px(-dy(ar, br))} < ${min} px — ${pair(a, b)}`);
+    });
+
+    const exceptions = '.btn, button, a, label, summary, .zprava, .zatrzitko, li, dd, .stitek';
+    for (const e of select('*', document.body)) {
+        if (e.childElementCount && !e.matches(exceptions) && rawText(e).length &&
+            /(?:grid|flex)$/.test(css(e).display))
+            add('grid-text', `${label(e)} — ${rawText(e).map(n => n.data.trim()).join(' ').slice(0, 64)}`);
+    }
+
+    const card = '.karta, .sekce:has(.tabulka)';
+    const fields = 'input:not([type]), input:is([type=text], [type=email], [type=password], [type=url], [type=search], [type=tel]), textarea';
+    const column = (e, group) => {
+        const grid = e.closest('.mrizka-2, .karta-dvoje');
+        if (!grid || !group.contains(grid) || !css(grid).gridTemplateColumns.includes(' ')) return group;
+        while (e.parentElement !== grid) e = e.parentElement;
+        return e;
+    };
+    pairs(select(fields), (a, b, ar, br) => {
+        const group = a.closest(card);
+        // A field spanning the card doesn't share the edges of a half-width column.
+        if (group && group === b.closest(card) && dy(ar, br) <= .5 &&
+            column(a, group) === column(b, group) &&
+            dx(ar, br) > Math.min(ar.width, br.width) / 2 &&
+            (Math.abs(ar.left - br.left) > 1.5 || Math.abs(ar.right - br.right) > 1.5))
+            add('field-align', `${label(group)} — ${pair(a, b)} (Δ L ${px(ar.left - br.left)}, P ${px(ar.right - br.right)})`);
+    });
+
+    const controls = select('.btn, button');
+    const buttonGroup = '.akce, .radek-form, form, .karta';
+    pairs(controls, (a, b, ar, br) => {
+        let group = a.parentElement.closest(buttonGroup);
+        while (group && !group.contains(b)) group = group.parentElement.closest(buttonGroup);
+        if (!group) return;
+        const sameRow = dy(ar, br) > Math.min(ar.height, br.height) / 2;
+        if (sameRow && Math.abs(ar.height - br.height) > 2)
+            add('button-size', `výška ${px(ar.height)} / ${px(br.height)} — ${pair(a, b)}`);
+        // An expanded action's submit is not part of the outer button column.
+        else if (a.closest('details') === b.closest('details') && dy(ar, br) <= .5 &&
+                 Math.abs(ar.right - br.right) <= 2 && Math.abs(ar.width - br.width) > 2)
+            add('button-size', `šířka ${px(ar.width)} / ${px(br.width)} — ${pair(a, b)}`);
+    });
+
+    for (const e of select('.pole label, .pole legend, .pole > span')) {
+        const field = e.control || e.closest('.pole').querySelector(e.matches('legend') ? '.segment, input, select, textarea' :
+            'input:not([type=hidden]), select, textarea, .segment');
+        const weight = Number(css(e).fontWeight);
+        const offset = field && visible(field) ? inkLeft(ink(e)) - rect(field).left : null;
+        if (weight < 700 || (Number.isFinite(offset) && Math.abs(offset) > 1.5))
+            add('label', `váha ${weight}${Number.isFinite(offset) ? `, Δ L ${px(offset)}` : ''} — ${label(e)}`);
+    }
+
+    const tichy = select('.btn-tichy');
+    const textBoxes = tichy.length ? select('*').flatMap(e => ownInk(e).map(r => ({e, r}))) : [];
+    for (const e of tichy) {
+        const r = rect(e), group = e.closest('.karta, .tiskarna, .detail-obsah, .sekce, main');
+        // A two-column card has its own content edge in each column.
+        let edge = group;
+        if (group.matches('.karta-dvoje')) {
+            edge = e;
+            while (edge.parentElement !== group) edge = edge.parentElement;
+            if (edge === e) edge = group;
+        }
+        const boxes = ink(e);
+        const offset = inkLeft(boxes) - content(edge).left;
+        const preceding = textBoxes.some(a => !e.contains(a.e) && edge.contains(a.e) && a.r.right <= r.left + .5 &&
+            boxes.some(b => dy(a.r, b) > Math.min(a.r.height, b.height) / 2)) ||
+            controls.some(a => a !== e && edge.contains(a) && rect(a).right <= r.left + .5 &&
+                dy(rect(a), r) > Math.min(rect(a).height, r.height) / 2);
+        if (!preceding && Number.isFinite(offset) && Math.abs(offset) > 2)
+            add('tichy-align', `Δ L ${px(offset)} — ${label(e)} v ${label(group)}`);
+    }
+
+    if (['/admin', '/admin/provoz', '/ucet'].includes(location.pathname)) {
+        const column = main.querySelector('.sprava-obsah') || main;
+        const colWidth = content(column).width;
+        if (colWidth >= 760) {
+            for (const e of select('.karta, .tabulka, .log, .prehled', column)) {
+                if (e.parentElement.closest('.karta, .fakta')) continue;
+                if (rect(e).width < colWidth * .98) {
+                    const heading = e.querySelector('h2, h3') || e.closest('.sekce')?.querySelector('h2, h3') ||
+                        (location.pathname === '/ucet' && column.querySelector('h1'));
+                    add('narrow-block', `${px(rect(e).width)} / ${px(colWidth)} — ${heading ? text(heading) + ': ' : ''}${label(e)}`);
+                }
+            }
+        }
+
+        const menu = main.querySelector('nav.sprava-menu');
+        if (!menu || !visible(menu)) {
+            add('menu', 'Chybí viditelné nav.sprava-menu.');
+        } else {
+            const links = select('a', menu);
+            const paths = links.map(a => a.origin === location.origin ? a.pathname + a.search + a.hash : a.href);
+            if (menu.querySelectorAll('a').length !== menuPaths.length || links.length !== menuPaths.length ||
+                menuPaths.some(path => !paths.includes(path)))
+                add('menu', `Očekáváno šest viditelných odkazů na ${menuPaths.join(', ')} — nalezeno ${paths.join(', ')}`);
+            if (width < 1024) {
+                if (['sticky', 'fixed'].includes(css(menu).position))
+                    add('menu', `Menu je pod 1024 px ${css(menu).position}.`);
+                for (const a of links) if (rect(a).height < 44)
+                    add('menu', `${px(rect(a).height)} < 44 px — ${label(a)}`);
+            } else {
+                const y = scrollY;
+                window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'});
+                const r = rect(menu), header = document.querySelector('.horni');
+                if (!header || r.top < rect(header).bottom - .5 || r.bottom > innerHeight + .5 ||
+                    r.left < -.5 || r.right > document.documentElement.clientWidth + .5 ||
+                    links.some(a => rect(a).left < r.left - .5 || rect(a).right > r.right + .5 ||
+                                    rect(a).top < r.top - .5 || rect(a).bottom > r.bottom + .5))
+                    add('menu', 'Menu nebo jeho odkazy nejsou celé ve viewportu pod lištou po odrolování na konec.');
+                window.scrollTo({top: y, behavior: 'instant'});
+            }
+        }
+    }
+    return findings;
+}"""
+
+MENU_PATHS = ("/admin#aktualizace", "/admin#foundry", "/admin#osoby", "/admin#kategorie", "/admin/provoz", "/ucet")
+
 bad = []
 findings = []
 measured = []
@@ -321,11 +483,12 @@ if options.sample:
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path="/usr/bin/chromium")
-    widths = (320, 375, 768, 1440) if options.sample else (1440, 375)
+    widths = (320, 375, 768, 1024, 1536, 1920) if options.sample else (1440, 375)
     for w in widths:
         pg = b.new_page(viewport={"width": w, "height": 812 if w < 760 else 900}, reduced_motion="reduce")
         name, url, expected, admin = "start", "", None, False
         intentional = False
+        menu_seen = False
 
         def find(kind, detail, coverage=None):
             findings.append(dict(type=kind, page=name, url=url, width=w, detail=detail,
@@ -357,7 +520,18 @@ with sync_playwright() as p:
 
             pg.on("response", resource_error)
 
+        def anchor_geometry(anchor):
+            return pg.evaluate("""anchor => {
+                const target = document.getElementById(anchor);
+                const header = document.querySelector('.horni');
+                if (!target || !header || !target.getClientRects().length) return null;
+                return {top: target.getBoundingClientRect().top, bottom: header.getBoundingClientRect().bottom,
+                        margin: parseFloat(getComputedStyle(target).scrollMarginTop), focused: document.activeElement === target,
+                        height: header.getBoundingClientRect().height};
+            }""", anchor)
+
         def capture(response, origin, status=200, anchor=None, focus=False, selector=None, same_document=False):
+            global menu_seen
             if not ((response and response.status == status) or (response is None and same_document and status == 200)):
                 find("http", f"Očekáváno HTTP {status}, přišlo {response.status if response else 'nic'}")
             if not pg.url.startswith(origin + "/"):
@@ -374,17 +548,14 @@ with sync_playwright() as p:
                 find("missing-measurement", f"main nebo očekávaný prvek chybí: {selector}")
             for entry in pg.evaluate(MEASURE, {"admin": admin, "width": w}):
                 find(entry["type"], entry["detail"], entry.get("coverage"))
+            if main.is_visible():
+                menu_seen |= pg.locator("main nav.sprava-menu").count() > 0
+                for entry in pg.evaluate(LAYOUT, {"width": w, "menuPaths": MENU_PATHS}):
+                    find(entry["type"], entry["detail"])
             if pg.evaluate("document.documentElement.scrollWidth") > w:
                 find("document-overflow", "Dokument přetéká do šířky.")
             if anchor or focus:
-                result = pg.evaluate("""anchor => {
-                    const target = document.getElementById(anchor);
-                    const header = document.querySelector('.horni');
-                    if (!target || !header || !target.getClientRects().length) return null;
-                    return {top: target.getBoundingClientRect().top, bottom: header.getBoundingClientRect().bottom,
-                            margin: parseFloat(getComputedStyle(target).scrollMarginTop), focused: document.activeElement === target,
-                            height: header.getBoundingClientRect().height};
-                }""", anchor)
+                result = anchor_geometry(anchor)
                 if not result:
                     find("missing-measurement", f"Kotva #{anchor} nebo .horni chybí.", "G5")
                 elif result["top"] < result["bottom"] + 11.5 or result["margin"] < result["height"] + 11.5:
@@ -392,6 +563,12 @@ with sync_playwright() as p:
                 if focus and (not result or not result["focused"] or pg.locator("#hledat:focus").count() != 1):
                     find("anchor-focus", "Hledat nepředalo fokus vyhledávacímu poli.", "G5")
             pg.screenshot(path=out / f"{name}-{w}.png", full_page=not anchor)
+            if w in (375, 1536) and name in ("foundry", "aktualizace", "aktualizace-nabidka"):
+                pg.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+                pg.screenshot(path=out / f"{name}-cela-{w}.png", full_page=True)
+            if w in (1024, 1920) and name == "admin" and menu_seen:
+                pg.evaluate("window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})")
+                pg.screenshot(path=out / f"menu-dole-{w}.png")
             measured.append(dict(page=name, url=url, width=w, status=response.status if response else None))
 
         required = {
@@ -414,6 +591,10 @@ with sync_playwright() as p:
                 response = pg.goto(origin + url)
                 if pg.url != origin + url:
                     find("navigation", f"Neočekávané přesměrování: {pg.url}")
+                if name == "admin-details":
+                    if not pg.locator("main details").count():
+                        find("missing-measurement", "Správa nemá žádné details k otevření.")
+                    pg.locator("main details").evaluate_all("elements => elements.forEach(e => e.open = true)")
                 capture(response, origin, status, anchor=url.partition("#")[2], selector=required.get(name),
                         same_document=same_document)
                 expected = None
@@ -505,7 +686,7 @@ with sync_playwright() as p:
                 continue
             bad.append(f"{w} přihlášení správce selhalo ({pg.url})")
         admin = True
-        admin_pages = ("ucet=/ucet admin=/admin provoz=/admin/provoz vec-spravce=/vec/3 "
+        admin_pages = ("ucet=/ucet admin=/admin admin-details=/admin provoz=/admin/provoz vec-spravce=/vec/3 "
                        "faktura-spravce=/faktura/1 faktura-chyba-spravce=/faktura/4").split() if options.sample else ADMIN
         for item in [*admin_pages, "foundry=/admin#foundry"]:
             shoot(item)
@@ -523,6 +704,17 @@ with sync_playwright() as p:
                     find("browser-report", f"Filtr nenašel právě jedno očištěné hlášení pro {report_id}.")
                 else:
                     bad.append(f"{w} Provoz: filtr nenašel právě jedno očištěné hlášení pro {report_id}")
+        if options.sample and menu_seen:
+            for url in MENU_PATHS:
+                name = "cil-menu"
+                anchor = url.partition("#")[2]
+                response = pg.goto(base + url)
+                if pg.url != base + url or (response is not None and response.status != 200) or not pg.evaluate(STABLE):
+                    find("menu", f"Cíl {url} není dostupný nebo se rozložení neustálilo.")
+                elif anchor:
+                    result = anchor_geometry(anchor)
+                    if not result or result["top"] < result["bottom"] + 11.5 or result["margin"] < result["height"] + 11.5:
+                        find("menu", f"Kotva #{anchor}: {result}", "G5")
         pg.close()
     b.close()
 if options.sample:

@@ -41,6 +41,8 @@ python3 test/shots.py --first-run http://127.0.0.1:8198
 
 Volitelným posledním argumentem je složka pro snímky (jinak `/tmp`). Kontrolují se šířky 1440 a 375 px, stav HTTP, chyby konzole a JavaScriptu a vodorovné přetečení. Běžný režim nejprve projde veřejné stránky, pak se přihlásí do Správy a prověří i hlášení chyby z prohlížeče. Výchozí výběr očekává doklad č. 1 a věc č. 3 s reklamací; připrav je na testovací instanci nebo nastav `PAGES` a `ADMIN` jako seznamy `název=/cesta` oddělené mezerou.
 
+Režim `test/shots.py --sample` na izolovaném náhledu s fiktivním vzorkem z `test/vzorek.py` ověřuje rozložení v **320, 375, 768, 1024, 1536 a 1920 px** a zahrnuje i Správu se všemi rozbalenými formuláři. Snímky statického prototypu (`docs/design/shots.py`) zůstávají na 1440 a 375 px.
+
 ## Náhled na kopii dat
 
 Použij syntetická data nebo kopii pořízenou podle [návodu k záloze](PROVOZ.md#záloha-a-obnova), nikdy živou složku. Ke spuštění náhledu stačí `nakupy.db`, `faktury/` a `img/`; `foundry.env` ani `.env` nekopíruj. Spusť z kořene projektu se správnou cestou ke kopii:
@@ -67,12 +69,14 @@ Použij volný port a důvěryhodné prostředí: server naslouchá na všech ro
 
 Pro test v izolovaném kontejneru použij kopii dat bez klíče Foundry a nastav `NAKUPY_UPDATE_API` na původ testovacího HTTP serveru. Server vrací GitHub JSON z `GET /repos/vitezslavs/nakupy/releases/latest` (`tag_name`, `body`, `assets` s `name`, `digest`, `browser_download_url`). Vytvoř `git archive` s prefixem `nakupy-X.Y.Z/` a odpovídající `VERSION` a SHA-256. Příloha i všechna přesměrování musí mít stejné schéma, host a port jako testovací API. Bez této proměnné se přijímá příloha pouze z GitHubu a jeho povolené HTTPS CDN. Server a archivy nech mimo repozitář.
 
+Obnovení stránky zkoušej mimo repozitář na izolovaném náhledu s fiktivními daty, bez klíče Foundry a s falešným API vydání. Připrav pomalého kandidáta (prodleva v selftestu), 3 s po zobrazení „Probíhá aktualizace“ zastav náhled podle jeho PID a za 22 s ho znovu spusť. Skutečné přepnutí na zkušební vydání vyzkoušej i přes reverzní proxy: prohlížeč má zůstat na stránce během výpadku a obnovit ji jednou, do 5 s od návratu náhledu nebo od chvíle, kdy `/health` ukáže novou verzi. Ověř také, že neúspěšný selftest kandidáta zobrazí výsledek ve Správě a že bez JavaScriptu funguje obnovení po 30 s.
+
 ## Pravidla pro změny
 
 - Zachovej jeden `app.py`, standardní knihovnu a SQLite. Nová funkce nepotřebuje novou vrstvu. Nákupy evidují věci s doklady a zárukami, ne osobní finance.
 - Zachovej přístup jen pro LAN/VPN a společný inventář; mazání a Správa patří přihlášenému správci.
 - U nové funkce přidej spustitelnou kontrolu do `--selftest` a loguj příčinu, krok a identifikátor; nikdy hesla ani klíče. Zachovej propojení chyb prohlížeče a serverového logu.
-- Navrhuj nejdřív pro mobil, používej lidskou češtinu a stávající komponenty v [DESIGN.md](design/DESIGN.md). U změny UI zkontroluj 375 i 1440 px a porovnej výsledek s prototypem.
+- Navrhuj nejdřív pro mobil, používej lidskou češtinu a stávající komponenty v [DESIGN.md](design/DESIGN.md). U změny UI ověř všech šest šířek režimu `--sample` a porovnej vzhled s prototypem.
 - Před každým pushem spusť tuto kontrolu sledovaných cest. Správný výsledek je žádný výstup (`grep` skončí s kódem 1). Do repozitáře nepatří ani reálné doklady či místní provozní dokumentace.
 
   ```sh

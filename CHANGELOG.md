@@ -4,6 +4,13 @@
 
 - Dokumentace přechodu do provozu: přenos a kontrola dat, síťové nastavení, hlídání, záloha a návrat.
 
+## 1.4.3 – 2026-12-01
+
+- Ve Správě se snáz dostaneš k tomu, co hledáš. Na počítači zůstává menu po ruce i při posouvání stránky a karty využívají celý volný prostor.
+- U osoby ve Správě můžeš změnit e-mail, kterým se správce přihlašuje. Po uložení zůstaneš u místa, kde jsi změnu udělal.
+- V Provozu snadněji najdeš stav čtení dokladů i záznam událostí. Na dokladu je „Přečíst znovu“ hned vedle ostatních akcí.
+- Kdyby se při této aktualizaci ještě naposledy ukázala chybová stránka, počkej pár sekund a obnov ji. Od příští aktualizace se stránka obnoví sama, jakmile nová verze naběhne.
+
 ## 1.4.2 – 2026-12-01
 
 - Na mobilu se částky a data už nelámou, texty v razítkách se vejdou do kroužku a na ovládání se lépe klepá.
