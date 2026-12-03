@@ -1,12 +1,12 @@
 # Provoz Nákupů
 
-Instalace a první spuštění jsou v [README](../README.md). Aplikaci zpřístupni jen v důvěryhodné LAN nebo VPN: kdokoli s přístupem k webu vidí doklady a může je upravovat. Při čtení se doklady odesílají zvolenému poskytovateli (Azure AI Foundry nebo OpenAI). OpenAI ukládá odpovědi zpracované na pozadí podle svých pravidel.
+Instalace a první spuštění jsou v [Instalaci](INSTALACE.md). Aplikaci zpřístupni jen v důvěryhodné LAN nebo VPN: kdokoli s přístupem k webu vidí doklady a může je upravovat. Při čtení se doklady odesílají zvolenému poskytovateli (Azure AI Foundry nebo OpenAI). OpenAI ukládá odpovědi zpracované na pozadí podle svých pravidel.
 
 ## Přechod do provozu
 
 ### Příprava
 
-Stáhni archiv vybraného [vydání](https://github.com/vitezslavs/nakupy/releases). Spočítej jeho SHA-256 (`sha256sum nakupy-X.Y.Z.tar.gz`, dosaď stažený název) a porovnej s digestem stejné přílohy podle [README → Vydání verze](../README.md#vydání-verze). Archiv rozbal až po shodě.
+Stáhni archiv vybraného [vydání](https://github.com/vitezslavs/nakupy/releases). Spočítej jeho SHA-256 (`sha256sum nakupy-X.Y.Z.tar.gz`, dosaď stažený název) a porovnej s digestem stejné přílohy podle [Vydání verze](../vyvoj/VYVOJ.md#vydání-verze). Archiv rozbal až po shodě.
 
 V kořeni rozbalené instalace přidej do `.env` tento řádek; nahraď ukázkovou adresu LAN adresou hostitele a případně zvol jiný volný port:
 
@@ -18,7 +18,7 @@ Port zpřístupni jen zamýšleným klientům nebo proxy. Po startu ověř na ho
 
 ### Čistá instance nebo přenos dat
 
-**Čistá instance:** Připrav `./data` podle [Rychlého startu](../README.md#rychlý-start-v-dockeru), spusť `docker compose up -d --build` a na zvolené LAN adrese ihned dokonči **První spuštění**. Do té doby může správce založit kdokoli s přístupem k webu.
+**Čistá instance:** Připrav `./data` podle [Rychlého startu](INSTALACE.md#rychlý-start-v-dockeru), spusť `docker compose up -d --build` a na zvolené LAN adrese ihned dokonči **První spuštění**. Do té doby může správce založit kdokoli s přístupem k webu.
 
 **Přenos:** Podle [Zálohy a obnovy](#záloha-a-obnova) nech doběhnout rozpracované doklady a zastav zápisy: zdrojovou službu odstav a znovu ji nespouštěj. Na cíli použij stejnou nebo novější verzi aplikace. Následující příkazy spouštěj v Bash z kořene příslušné instalace. Na zdroji vytvoř v soukromém adresáři zálohu jen přenášených dat:
 
@@ -49,7 +49,7 @@ Po úspěchu nastav `strana=zdroj` a spusť následující blok. Na cíli tentý
 )
 ```
 
-Bezpečným kanálem přenes `nakupy.db`, `soubory.tar` a `zdroj.txt` do soukromého adresáře na cíli. Ze zdroje nečti ani nekopíruj `foundry.env`, `.env` ani klíče žádného z obou poskytovatelů; cíl si nastaví vlastní klíč podle [Rychlého startu](../README.md#rychlý-start-v-dockeru). S vypnutou cílovou službou nastav `zaloha` na **absolutní cestu** k přenesené záloze a obnov data; pokud `./data` už existuje, nejdřív ji odlož pod volný název.
+Bezpečným kanálem přenes `nakupy.db`, `soubory.tar` a `zdroj.txt` do soukromého adresáře na cíli. Ze zdroje nečti ani nekopíruj `foundry.env`, `.env` ani klíče žádného z obou poskytovatelů; cíl si nastaví vlastní klíč podle [Rychlého startu](INSTALACE.md#rychlý-start-v-dockeru). S vypnutou cílovou službou nastav `zaloha` na **absolutní cestu** k přenesené záloze a obnov data; pokud `./data` už existuje, nejdřív ji odlož pod volný název.
 
 ```bash
 (
@@ -105,7 +105,7 @@ Zastav zápisy a odstav novou instanci. Pokud mezitím nepřijala nové doklady 
 | `NAKUPY_FOUNDRY_OK` | prázdné | Interní údaj o čase posledního úspěšného ověření aktivního poskytovatele; zapisuje jej Správa, nenastavuj jej ručně. |
 | `PYTHONUNBUFFERED` | `1` v obrazu | Nastavení Pythonu pro okamžitý zápis na výstup kontejneru. |
 
-Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](../.env.example). Pro poskytovatele, adresu Foundry, klíče, model a čas ověření platí pořadí **neprázdná proměnná prostředí → `foundry.env` v datové složce → soubor z `FOUNDRY_ENV_FILE` → výchozí hodnota**. Je-li některá z těchto hodnot z prostředí, formulář nelze použít ke změně nastavení. Nastavení uložené ve Správě je v `foundry.env` s právy `0600` a projeví se bez restartu.
+Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](../../.env.example). Pro poskytovatele, adresu Foundry, klíče, model a čas ověření platí pořadí **neprázdná proměnná prostředí → `foundry.env` v datové složce → soubor z `FOUNDRY_ENV_FILE` → výchozí hodnota**. Je-li některá z těchto hodnot z prostředí, formulář nelze použít ke změně nastavení. Nastavení uložené ve Správě je v `foundry.env` s právy `0600` a projeví se bez restartu.
 
 Správa zobrazuje jeden výběr modelu se sjednocenou uloženou nabídkou obou poskytovatelů; bez uložené nabídky zobrazí schválené modely. Při „Ověřit a uložit“ načte nabídku jen pro zvoleného poskytovatele a model ověří krátkým placeným voláním, pokud to dovolí denní strop. Čte vždy jen jeden poskytovatel, bez automatického přepnutí; klíč druhého, který už je uložený v `foundry.env`, zůstane uložený.
 
@@ -157,13 +157,17 @@ sudo tar -C ./data --exclude=./nakupy.db --exclude=./nakupy.db-wal \
   --exclude=./nakupy.db-shm -cf "$zaloha/soubory.tar" .
 ```
 
-Očekávej `ok` z kontroly integrity. Oba soubory přesuň do chráněného úložiště; až potom obnov běžný provoz (`docker compose up -d`). Obnovu vyzkoušej i mimo běžící instalaci: zastav cílovou službu, původní složku odlož a do prázdné `data/` rozbal `soubory.tar` a vlož záložní `nakupy.db`. Zkontroluj integritu a práva (v Compose potřebuje UID 1000 číst i zapisovat), nemíchej obnovenou databázi se starými soubory WAL. Po spuštění zkontroluj `/health` a dostupnost dokladů a fotek. Při zkušební obnově použij [izolovaný náhled bez klíče](VYVOJ.md#náhled-na-kopii-dat), aby se po startu znovu neplatilo za rozpracované doklady.
+Očekávej `ok` z kontroly integrity. Oba soubory přesuň do chráněného úložiště; až potom obnov běžný provoz (`docker compose up -d`). Obnovu vyzkoušej i mimo běžící instalaci: zastav cílovou službu, původní složku odlož a do prázdné `data/` rozbal `soubory.tar` a vlož záložní `nakupy.db`. Zkontroluj integritu a práva (v Compose potřebuje UID 1000 číst i zapisovat), nemíchej obnovenou databázi se starými soubory WAL. Po spuštění zkontroluj `/health` a dostupnost dokladů a fotek. Při zkušební obnově použij [izolovaný náhled bez klíče](../vyvoj/VYVOJ.md#náhled-na-kopii-dat), aby se po startu znovu neplatilo za rozpracované doklady.
 
 ### Záloha před migrací schématu
 
 Při startu nebo při `python3 app.py --migrate` se čekající migrace aplikují v jedné transakci. Před nimi aplikace zkopíruje SQLite databázi pomocí SQLite backup API do `zalohy/nakupy-pred-schema<N>-<YYYYmmdd-HHMMSS>.db`, kde `<N>` je dosavadní `PRAGMA user_version`. Pokud `PRAGMA integrity_check` zálohy nevrátí `ok`, migrace se nespustí. Aplikace ponechá pět nejnovějších migračních záloh; nová nevznikne, pokud není co migrovat nebo v databázi nejsou žádné osoby ani doklady.
 
-Migrační záloha neobsahuje originály dokladů ani fotky a nenahrazuje pravidelnou zálohu celé složky. Obnova není automatická. Při obnově postupuj podle [README](../README.md#ruční-obnova-po-migraci): zastav službu, ověř vybranou zálohu, zkopíruj ji jako `nakupy.db` bez starých `-wal` a `-shm`, zkontroluj práva a spusť službu. Novější aditivní schéma starší kód nepřepisuje; zaznamená varování.
+Migrační záloha neobsahuje originály dokladů ani fotky a nenahrazuje pravidelnou zálohu celé složky. Obnova není automatická. Při obnově postupuj podle [Ruční obnovy po migraci](#ruční-obnova-po-migraci): zastav službu, ověř vybranou zálohu, zkopíruj ji jako `nakupy.db` bez starých `-wal` a `-shm`, zkontroluj práva a spusť službu. Novější aditivní schéma starší kód nepřepisuje; zaznamená varování.
+
+### Ruční obnova po migraci
+
+Zastav aplikaci a odlož současnou databázi včetně jejích případných souborů `-wal` a `-shm`. Ověřenou zálohu ze složky `zalohy/` zkopíruj do datové složky jako `nakupy.db`; u obnovené databáze nesmí zůstat staré `nakupy.db-wal` ani `nakupy.db-shm`. Zkontroluj práva, spusť aplikaci a ověř `/health` a dostupnost dokladů. Obnova vrací databázi do stavu zálohy; pozdější změny se do ní nepřenesou. Podrobnosti viz [Záloha a obnova](#záloha-a-obnova).
 
 ## Zdraví a logy
 

@@ -7,7 +7,7 @@ prohlížeč ── HTTP / HTML ── app.py (Python stdlib, ThreadingHTTPServe
                                                      + webové hledání a stažení fotek
 ```
 
-Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný Docker obraz používá Python 3.13. Vzhled je v [`docs/design/`](design/); aplikace servíruje CSS, fonty a ikony z této složky, prototyp je samostatné statické HTML.
+Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný Docker obraz používá Python 3.13. Vzhled je v [`docs/design/`](../design/); aplikace servíruje CSS, fonty a ikony z této složky, prototyp je samostatné statické HTML.
 
 ## Mapa `app.py`
 
@@ -43,11 +43,11 @@ python3 test/shots.py --first-run http://127.0.0.1:8198
 
 Volitelným posledním argumentem je složka pro snímky (jinak `/tmp`). Kontrolují se šířky 1440 a 375 px, stav HTTP, chyby konzole a JavaScriptu a vodorovné přetečení. Běžný režim nejprve projde veřejné stránky, pak se přihlásí do Správy a prověří i hlášení chyby z prohlížeče. Výchozí výběr očekává doklad č. 1 a věc č. 3 s reklamací; připrav je na testovací instanci nebo nastav `PAGES` a `ADMIN` jako seznamy `název=/cesta` oddělené mezerou.
 
-Režim `test/shots.py --sample` na izolovaném náhledu s fiktivním vzorkem z `test/vzorek.py` ověřuje rozložení v **320, 375, 768, 1024, 1536 a 1920 px** a zahrnuje i Správu se všemi rozbalenými formuláři. Snímky statického prototypu (`docs/design/shots.py`) zůstávají na 1440 a 375 px.
+Režim `test/shots.py --sample` na izolovaném náhledu s fiktivním vzorkem z `test/vzorek.py` ověřuje rozložení v **320, 375, 768, 1024, 1536 a 1920 px** a zahrnuje i Správu se všemi rozbalenými formuláři. Snímky statického prototypu (`docs/design/shots.py`) zůstávají na 1440 a 375 px. Snímky aplikace do README obnoví `python3 docs/snimky/snimky.py`: vymyšlená data v dočasné složce, náhled jen na 127.0.0.1, bez klíčů.
 
 ## Náhled na kopii dat
 
-Použij syntetická data nebo kopii pořízenou podle [návodu k záloze](PROVOZ.md#záloha-a-obnova), nikdy živou složku. Ke spuštění náhledu stačí `nakupy.db`, `faktury/` a `img/`; `foundry.env` ani `.env` nekopíruj. Bezklíčový náhled spusť z kořene projektu se správnou cestou ke kopii a pouze s výslovně povolenými proměnnými:
+Použij syntetická data nebo kopii pořízenou podle [návodu k záloze](../provoz/PROVOZ.md#záloha-a-obnova), nikdy živou složku. Ke spuštění náhledu stačí `nakupy.db`, `faktury/` a `img/`; `foundry.env` ani `.env` nekopíruj. Bezklíčový náhled spusť z kořene projektu se správnou cestou ke kopii a pouze s výslovně povolenými proměnnými:
 
 ```sh
 env -i PATH="$PATH" NAKUPY_DATA=/cesta/ke/kopii NAKUPY_PORT=8198 \
@@ -61,7 +61,31 @@ env -i PATH="$PATH" NAKUPY_DATA=/cesta/ke/kopii NAKUPY_PORT=8198 \
 
 - Do `MIGRATIONS` přidej trojici `(další číslo, popis, jeden SQL příkaz)`. Pouze přidávej tabulky, indexy nebo sloupce s výchozí hodnotou; nemaž ani nepřejmenovávej objekty a neměň význam sloupců. `PRAGMA user_version` označuje fyzické schéma, ne verzi aplikace.
 - Čekající kroky běží po ověřené záloze v jedné transakci `begin immediate`, každý přes `execute`. Nepoužívej `executescript`, který může otevřenou transakci potvrdit. Na odstavené instalaci lze před aktivací kódu použít `NAKUPY_DATA=/cesta/k/datum python3 app.py --migrate`, bez spuštění webu nebo čtení dokladů.
-- Vydání je anotovaný tag a GitHub release s jediným archivem z `git archive`. Postup od změny `VERSION` po ověření názvu a digestu přílohy je v [README](../README.md#vydání-verze).
+- Vydání je anotovaný tag a GitHub release s jediným archivem z `git archive`. Postup od změny `VERSION` po ověření názvu a digestu přílohy je v [Vydání verze](#vydání-verze).
+
+## Vydání verze
+
+1. Zvyš `VERSION` v `app.py`, doplň [`CHANGELOG.md`](../../CHANGELOG.md) a změny commitni.
+2. Vytvoř anotovaný tag `git tag -a vX.Y.Z -m "Nákupy X.Y.Z"` a odešli ho přes `git push origin vX.Y.Z`.
+3. Vytvoř jedinou přílohu přímo z tagu:
+
+   ```sh
+   git archive --format=tar.gz --prefix=nakupy-X.Y.Z/ -o nakupy-X.Y.Z.tar.gz vX.Y.Z
+   ```
+
+4. Vytvoř GitHub release s přílohou a výtahem z changelogu v souboru `poznamky.md`:
+
+   ```sh
+   gh release create vX.Y.Z nakupy-X.Y.Z.tar.gz --title X.Y.Z --notes-file poznamky.md
+   ```
+
+5. Ověř tag, název archivu a jeho digest (`sha256:…`):
+
+   ```sh
+   gh api repos/vitezslavs/nakupy/releases/latest --jq '.tag_name, .assets[0].name, .assets[0].digest'
+   ```
+
+Samotný push tagu GitHub release nevytvoří.
 
 ## Updater v Dockeru
 
@@ -78,7 +102,7 @@ Obnovení stránky zkoušej mimo repozitář na izolovaném náhledu s fiktivní
 - Zachovej jeden `app.py`, standardní knihovnu a SQLite. Nová funkce nepotřebuje novou vrstvu. Nákupy evidují věci s doklady a zárukami, ne osobní finance.
 - Zachovej přístup jen pro LAN/VPN a společný inventář; mazání a Správa patří přihlášenému správci.
 - U nové funkce přidej spustitelnou kontrolu do `--selftest` a loguj příčinu, krok a identifikátor; nikdy hesla ani klíče. Zachovej propojení chyb prohlížeče a serverového logu.
-- Navrhuj nejdřív pro mobil, používej lidskou češtinu a stávající komponenty v [DESIGN.md](design/DESIGN.md). U změny UI ověř všech šest šířek režimu `--sample` a porovnej vzhled s prototypem.
+- Navrhuj nejdřív pro mobil, používej lidskou češtinu a stávající komponenty v [DESIGN.md](../design/DESIGN.md). U změny UI ověř všech šest šířek režimu `--sample` a porovnej vzhled s prototypem.
 - Před každým pushem spusť tuto kontrolu sledovaných cest. Správný výsledek je žádný výstup (`grep` skončí s kódem 1). Do repozitáře nepatří ani reálné doklady či místní provozní dokumentace.
 
   ```sh
