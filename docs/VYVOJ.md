@@ -3,7 +3,7 @@
 ```text
 prohlížeč ── HTTP / HTML ── app.py (Python stdlib, ThreadingHTTPServer)
                               ├── SQLite + soubory: doklady a fotky
-                              └── vlákna na pozadí → Azure AI Foundry Responses API
+                              └── vlákna na pozadí → Responses API (Azure AI Foundry nebo OpenAI)
                                                      + webové hledání a stažení fotek
 ```
 
@@ -21,7 +21,7 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 | Updater v Dockeru | `boot_update()`, `activate()`, `update_worker()`, `H.update_action()` |
 | Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()`, `selftest_schema()`, `selftest_llm_limits()` |
 
-`fill_image()` nejdřív zkusí odkazy ze čtení dokladu. Když neuspěje a věc má výrobce nebo model, `search_image()` jednou použije stejný model jako čtení. Ten vrací zejména stránky produktů; `page_images()` z nich získá fotku. Pokud ani to nevyjde, fotku lze doplnit ručně. Schválené modely jsou klíče `PRICE`.
+`fill_image()` nejdřív zkusí odkazy ze čtení dokladu. Když neuspěje a věc má výrobce nebo model, `search_image()` jednou použije stejný model jako čtení. Ten vrací zejména stránky produktů; `page_images()` z nich získá fotku. Pokud ani to nevyjde, fotku lze doplnit ručně. Schválené modely jsou klíče `PRICE` pro aktivního poskytovatele.
 
 ## Testy
 
@@ -29,7 +29,7 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 python3 app.py --selftest
 ```
 
-Očekávej `selftest OK`. Testy pokrývají logiku záruky, přístup přes HTTP, konfiguraci Foundry, provoz, migrace, zálohy a omezení čtení i fotek. Používají dočasné databáze, místní HTTP a náhrady volání Foundry; nepotřebují klíč ani běžící instalaci.
+Očekávej `selftest OK`. Testy pokrývají logiku záruky, přístup přes HTTP, konfiguraci Azure AI Foundry nebo OpenAI, provoz, migrace, zálohy a omezení čtení i fotek. Používají dočasné databáze, místní HTTP a náhrady volání obou poskytovatelů; nepotřebují klíč ani běžící instalaci.
 
 `selftest_updater()` používá dočasnou složku pro kód, podvrženou síť a subprocess.
 
@@ -47,15 +47,15 @@ Režim `test/shots.py --sample` na izolovaném náhledu s fiktivním vzorkem z `
 
 ## Náhled na kopii dat
 
-Použij syntetická data nebo kopii pořízenou podle [návodu k záloze](PROVOZ.md#záloha-a-obnova), nikdy živou složku. Ke spuštění náhledu stačí `nakupy.db`, `faktury/` a `img/`; `foundry.env` ani `.env` nekopíruj. Spusť z kořene projektu se správnou cestou ke kopii:
+Použij syntetická data nebo kopii pořízenou podle [návodu k záloze](PROVOZ.md#záloha-a-obnova), nikdy živou složku. Ke spuštění náhledu stačí `nakupy.db`, `faktury/` a `img/`; `foundry.env` ani `.env` nekopíruj. Bezklíčový náhled spusť z kořene projektu se správnou cestou ke kopii a pouze s výslovně povolenými proměnnými:
 
 ```sh
-env -u AZURE_FOUNDRY_ENDPOINT -u AZURE_FOUNDRY_KEY \
-  NAKUPY_DATA=/cesta/ke/kopii NAKUPY_PORT=8198 FOUNDRY_ENV_FILE=/dev/null \
+env -i PATH="$PATH" NAKUPY_DATA=/cesta/ke/kopii NAKUPY_PORT=8198 \
+  FOUNDRY_ENV_FILE=/dev/null NAKUPY_DAILY_USD=0 \
   python3 app.py
 ```
 
-Použij volný port a důvěryhodné prostředí: server naslouchá na všech rozhraních. Náhled při startu může upravit kopii databáze a pokusí se znovu přečíst rozpracované doklady; bez konfigurace Foundry skončí jejich čtení chybou v kopii.
+`env -i` nepřebírá `AZURE_FOUNDRY_*`, `NAKUPY_PROVIDER` ani `NAKUPY_OPENAI_KEY` z okolního prostředí. `/dev/null` vyřadí doplňkový soubor a nulový strop blokuje placená volání. Použij volný port a důvěryhodné prostředí: server naslouchá na všech rozhraních. Náhled při startu může upravit kopii databáze a pokusí se znovu přečíst rozpracované doklady; čtení skončí chybou v kopii.
 
 ## Migrace a vydání
 
@@ -69,9 +69,9 @@ Použij volný port a důvěryhodné prostředí: server naslouchá na všech ro
 
 `activate()` připraví strom v `releases/X.Y.Z.tmp`, ověří `app.py` a `VERSION`, spustí `--selftest` a `--migrate` a teprve poté atomicky přepne `current`. `execv` spustí aktivní kód ve stejném procesu, bez Docker socketu. Návrat přepíná jen kód. Bez `NAKUPY_CODE` se ve Správě ukáže pouze verze a „Aktualizace přes git“.
 
-Pro test v izolovaném kontejneru použij kopii dat bez klíče Foundry a nastav `NAKUPY_UPDATE_API` na původ testovacího HTTP serveru. Server vrací GitHub JSON z `GET /repos/vitezslavs/nakupy/releases/latest` (`tag_name`, `body`, `assets` s `name`, `digest`, `browser_download_url`). Vytvoř `git archive` s prefixem `nakupy-X.Y.Z/` a odpovídající `VERSION` a SHA-256. Příloha i všechna přesměrování musí mít stejné schéma, host a port jako testovací API. Bez této proměnné se přijímá příloha pouze z GitHubu a jeho povolené HTTPS CDN. Server a archivy nech mimo repozitář.
+Pro test v izolovaném kontejneru použij kopii dat bez klíčů obou poskytovatelů a nastav `NAKUPY_UPDATE_API` na původ testovacího HTTP serveru. Server vrací GitHub JSON z `GET /repos/vitezslavs/nakupy/releases/latest` (`tag_name`, `body`, `assets` s `name`, `digest`, `browser_download_url`). Vytvoř `git archive` s prefixem `nakupy-X.Y.Z/` a odpovídající `VERSION` a SHA-256. Příloha i všechna přesměrování musí mít stejné schéma, host a port jako testovací API. Bez této proměnné se přijímá příloha pouze z GitHubu a jeho povolené HTTPS CDN. Server a archivy nech mimo repozitář.
 
-Obnovení stránky zkoušej mimo repozitář na izolovaném náhledu s fiktivními daty, bez klíče Foundry a s falešným API vydání. Připrav pomalého kandidáta (prodleva v selftestu), 3 s po zobrazení „Probíhá aktualizace“ zastav náhled podle jeho PID a za 22 s ho znovu spusť. Skutečné přepnutí na zkušební vydání vyzkoušej i přes reverzní proxy: prohlížeč má zůstat na stránce během výpadku a obnovit ji jednou, do 5 s od návratu náhledu nebo od chvíle, kdy `/health` ukáže novou verzi. Ověř také, že neúspěšný selftest kandidáta zobrazí výsledek ve Správě a že bez JavaScriptu funguje obnovení po 30 s.
+Obnovení stránky zkoušej mimo repozitář na izolovaném náhledu s fiktivními daty, bez klíčů obou poskytovatelů a s falešným API vydání. Připrav pomalého kandidáta (prodleva v selftestu), 3 s po zobrazení „Probíhá aktualizace“ zastav náhled podle jeho PID a za 22 s ho znovu spusť. Skutečné přepnutí na zkušební vydání vyzkoušej i přes reverzní proxy: prohlížeč má zůstat na stránce během výpadku a obnovit ji jednou, do 5 s od návratu náhledu nebo od chvíle, kdy `/health` ukáže novou verzi. Ověř také, že neúspěšný selftest kandidáta zobrazí výsledek ve Správě a že bez JavaScriptu funguje obnovení po 30 s.
 
 ## Pravidla pro změny
 

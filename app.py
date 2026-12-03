@@ -8,7 +8,7 @@
 Přístup (v1.2): věci a doklady jsou společné a bez přihlášení (jen LAN + VPN); při nahrání se vybere osoba.
 Přihlašuje se jen správce: Správa (osoby, kategorie, provoz) a mazání.
 Data: $NAKUPY_DATA (výchozí ./data): nakupy.db, faktury/, img/, app.log.
-Foundry: prostředí → $NAKUPY_DATA/foundry.env → volitelný $FOUNDRY_ENV_FILE.
+Čtení dokladů (Azure AI Foundry nebo OpenAI): prostředí → $NAKUPY_DATA/foundry.env → volitelný $FOUNDRY_ENV_FILE.
 """
 import base64
 import contextlib
@@ -38,6 +38,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,11 +49,12 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.4.5"
+VERSION = "1.5.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
 CODE = Path(os.environ["NAKUPY_CODE"]).absolute() if os.environ.get("NAKUPY_CODE") else None
 GITHUB_API = "https://api.github.com"
+OPENAI_BASE = "https://api.openai.com/v1"
 UPDATE_API = os.environ.get("NAKUPY_UPDATE_API", GITHUB_API)
 UPDATE_REPO = "/repos/vitezslavs/nakupy/releases/latest"
 UPDATE_LOCK = threading.Lock()
@@ -66,12 +68,17 @@ PORT = int(os.environ.get("NAKUPY_PORT", "8098"))
 ENV_FILE = os.environ.get("FOUNDRY_ENV_FILE", "")
 MODEL = "gpt-6.2-sol"
 # Model přidává vlastník po měření; sem patří schválené nasazení i jeho cena.
-# Azure Retail Prices API, swedencentral GlobalStandard, krátký kontext.
 # USD / 1M: vstup, z cache, zápis do cache, výstup.
-PRICE = {"gpt-6.2-sol": (2.0, 0.10, 2.5, 10.0)}
-# Odhad: Microsoft Web IQ Web Transactions, 7 USD/1000 dotazů (Azure Retail Prices,
-# ověřeno ve vyúčtování 2026-11-29); účtuje se num_requests, ne počet web_search_call.
-SEARCH_USD = 0.007
+PRICE = {
+    # Azure Retail Prices API, swedencentral GlobalStandard, krátký kontext (story 0014, 2026-12-03).
+    "foundry": {"gpt-6.2-sol": (2.0, 0.10, 2.5, 10.0)},
+    # developers.openai.com/api/docs/pricing (story 0014, ověřeno 2026-12-03).
+    "openai": {"gpt-6.2-sol": (2.0, 0.10, 2.5, 10.0)},
+}
+SEARCH_USD = {  # Za num_requests, ne za počet web_search_call.
+    "foundry": 0.007,  # Azure Retail Prices, Microsoft Web IQ Web Transactions, vyúčtování 2026-11-29.
+    "openai": 0.010,  # developers.openai.com/api/docs/pricing, ověřeno 2026-12-03.
+}
 MAX_ATTEMPTS = 3
 UA = f"Nakupy/{VERSION} (soukroma rodinna evidence nakupu)"  # poctivě, žádné vydávání se za prohlížeč
 MAX_FILE = 20_000_000
@@ -839,11 +846,11 @@ def env_file(path):
 
 def settings(warn=True):
     defaults = {"AZURE_FOUNDRY_ENDPOINT": "", "AZURE_FOUNDRY_KEY": "", "NAKUPY_MODEL": MODEL,
-                "NAKUPY_FOUNDRY_OK": ""}
-    models = ""
+                "NAKUPY_FOUNDRY_OK": "", "NAKUPY_PROVIDER": "foundry", "NAKUPY_OPENAI_KEY": ""}
+    models = {"NAKUPY_FOUNDRY_MODELS": "", "NAKUPY_OPENAI_MODELS": ""}
     values, sources = {}, {}
     for source, path in (("env", None), ("gui", os.path.join(DATA, "foundry.env")), ("dev", ENV_FILE)):
-        if len(values) == len(defaults):
+        if source == "dev" and len(values) == len(defaults):
             break
         if path == "":
             continue
@@ -856,21 +863,39 @@ def settings(warn=True):
                 log.warning("nastavení Foundry: zdroj %s nejde přečíst", source)
             continue
         if source == "gui":
-            models = entries.get("NAKUPY_FOUNDRY_MODELS", "")
+            models = {k: entries.get(k, "") for k in models}
         for k in defaults.keys() - values.keys():
             if entries.get(k, "").strip():
                 values[k], sources[k] = entries[k].strip(), source
-    return defaults | values | {"NAKUPY_FOUNDRY_MODELS": models}, sources
+    return defaults | values | models, sources
+
+
+def redact_keys(text, config, replacement="••••"):
+    keys = sorted(filter(None, (config.get("AZURE_FOUNDRY_KEY"), config.get("NAKUPY_OPENAI_KEY"))),
+                  key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, keys)), lambda _: replacement, text) if keys else text
 
 
 def foundry(method, path, body=None, *, config=None, verify=False):
     e = settings()[0] if config is None else config
-    base = e["AZURE_FOUNDRY_ENDPOINT"].split("/chat/completions")[0].rstrip("/")
-    key = e["AZURE_FOUNDRY_KEY"]
-    if not base or not key:
-        raise RuntimeError("Foundry není nastaveno.")
+    provider = e.get("NAKUPY_PROVIDER", "foundry")
+    if provider == "openai":
+        service, base = "OpenAI", OPENAI_BASE
+        key = e.get("NAKUPY_OPENAI_KEY")
+        if not key:
+            raise RuntimeError("Čtení dokladů není nastaveno.")
+        headers = {"Authorization": f"Bearer {key}"}
+    elif provider == "foundry":
+        service = "Foundry"
+        base = e["AZURE_FOUNDRY_ENDPOINT"].split("/chat/completions")[0].rstrip("/")
+        key = e["AZURE_FOUNDRY_KEY"]
+        if not base or not key:
+            raise RuntimeError("Foundry není nastaveno.")
+        headers = {"api-key": key}
+    else:
+        raise RuntimeError("Neznámý poskytovatel čtení.")
     req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body else None,
-                                 headers={"api-key": key, "Content-Type": "application/json"})
+                                 headers=headers | {"Content-Type": "application/json"})
     redirect = urllib.request.HTTPRedirectHandler()
     redirect.redirect_request = lambda *a, **k: None  # neposílat klíč na jinou adresu
     opener = urllib.request.build_opener(redirect)
@@ -886,26 +911,31 @@ def foundry(method, path, body=None, *, config=None, verify=False):
             if isinstance(exc, urllib.error.HTTPError):
                 with exc:
                     details = ["-", "-"]
-                    if attempt == attempts - 1 or (code != 429 and (method == "POST" or code < 500)):
+                    terminal = attempt == attempts - 1 or (code != 429 and (method == "POST" or code < 500))
+                    quota = False
+                    if terminal or code == 429:
                         try:
                             data = json.loads(exc.read(4096))
                             err = data.get("error") if isinstance(data, dict) else None
                             if isinstance(err, dict):
+                                quota = code == 429 and err.get("type") == "insufficient_quota"
                                 for i, k in enumerate(("code", "type")):
                                     v = err.get(k)
-                                    if isinstance(v, str) and key not in v and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", v):
+                                    if isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", v) \
+                                            and redact_keys(v, e) == v:
                                         details[i] = v
                         except (ValueError, OSError, http.client.HTTPException):
                             pass
+                    if terminal or quota:
                         if verify:
                             raise RuntimeError(code, *details) from None
-                        raise RuntimeError(f"Foundry HTTP {code}: {' / '.join(details)}") from None
+                        raise RuntimeError(f"{service} HTTP {code}: {' / '.join(details)}") from None
             else:
                 # opakujeme jen nenavázané spojení (TLS handshake), POST se tedy neodeslal
                 not_sent = isinstance(exc, urllib.error.URLError) and isinstance(
                     exc.reason, (ssl.SSLError, ConnectionRefusedError, socket.gaierror))
                 if attempt == attempts - 1 or (method == "POST" and not not_sent):
-                    raise RuntimeError("Foundry se nepodařilo kontaktovat.") from None
+                    raise RuntimeError(f"{service} se nepodařilo kontaktovat.") from None
             time.sleep(20 * (attempt + 1))
 
 
@@ -1008,9 +1038,14 @@ def limit_hit(c, iid, attempts, step):
 def call(content, searches, fmt, name, model, iid):
     """Volat pod LLM_LOCK po kontrole stropu; účtovat i známou cenu nepoužitelné odpovědi."""
     config = settings()[0]
-    if model not in PRICE:
-        key = config["AZURE_FOUNDRY_KEY"]
-        label = " ".join((model.replace(key, "••••") if key else model).splitlines())[:200]
+    provider = config["NAKUPY_PROVIDER"]
+    known_provider = provider in PRICE
+    if not known_provider or model not in PRICE[provider]:
+        label = redact_keys(model if known_provider else provider, config)
+        label = " ".join(label.splitlines())[:200]
+        if not known_provider:
+            log.warning("LLM %s: neznámý poskytovatel čtení %s, volání se neposílá, doklad %s", name, label, iid)
+            raise RuntimeError(f"Neznámý poskytovatel čtení {label}.")
         log.warning("LLM %s: model %s není schválený, volání se neposílá, doklad %s", name, label, iid)
         raise RuntimeError(f"Model {label} není schválený pro Nákupy.")
     body = {"model": model, "input": [{"role": "user", "content": content}], "background": True,
@@ -1029,22 +1064,22 @@ def call(content, searches, fmt, name, model, iid):
         input_tokens, output_tokens = u.get("input_tokens", 0), u.get("output_tokens", 0)
         details = u.get("input_tokens_details") or {}
         cached, write = details.get("cached_tokens", 0), details.get("cache_write_tokens", 0)
-        p_in, p_c, p_write, p_out = PRICE[model]
+        p_in, p_c, p_write, p_out = PRICE[provider][model]
         web = (r.get("tool_usage") or {}).get("web_search") or {}
         n = web["num_requests"] if "num_requests" in web else sum(o.get("type") == "web_search_call" for o in output)
         usd = ((input_tokens - cached - write) * p_in + cached * p_c + write * p_write + output_tokens * p_out) / 1e6 \
-            + SEARCH_USD * n
+            + SEARCH_USD[provider] * n
         with db() as c:
             c.execute("update invoices set usd=coalesce(usd,0)+? where id=?", (usd, iid))
         total += usd
-        log.info("LLM %s %s: %d vstupních (%d z cache, %d zápis) a %d výstupních tokenů, %d dotazů hledání, $%.9f",
-                 name, model, input_tokens, cached, write, output_tokens, n, usd)
+        log.info("LLM %s %s/%s: %d vstupních (%d z cache, %d zápis) a %d výstupních tokenů, %d dotazů hledání, $%.9f",
+                 name, provider, redact_keys(model, config), input_tokens, cached, write, output_tokens, n, usd)
         status = r.get("status")
         if status == "completed":
             break
         code = (r.get("error") or {}).get("code") if status == "failed" else None
         if attempt == 0 and code in ("rate_limit_exceeded", "service_unavailable_error", "server_error"):
-            log.warning("LLM %s: přechodná chyba %s, doklad %s, zopakuji za 30 s", name, code, iid)
+            log.warning("LLM %s: přechodná chyba %s, doklad %s, zopakuji za 30 s", name, redact_keys(code, config), iid)
             time.sleep(30)
             with db() as c:
                 if limit := limit_hit(c, iid, "opakování", name):
@@ -1053,8 +1088,9 @@ def call(content, searches, fmt, name, model, iid):
         # Nepropagovat volný text z odpovědi služby do logu ani na doklad.
         status = status if status in ("failed", "incomplete", "cancelled") else "neznámý stav"
         detail = code if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", code) else "-"
-        key = config["AZURE_FOUNDRY_KEY"]
-        raise RuntimeError(f"{status}: {detail if not key or key not in detail else '-'}")
+        if redact_keys(detail, config) != detail:
+            detail = "-"
+        raise RuntimeError(f"{status}: {detail}")
     text = "".join(c.get("text", "") for o in output if o.get("type") == "message"
                    for c in o.get("content", []) if c.get("type") == "output_text")
     return json.loads(text), total
@@ -1140,9 +1176,10 @@ def process(iid):
         if dup:
             log.warning("faktura %s: stejný obchod a číslo jako faktura %s (nahráno podruhé?)", iid, dup)
     except Exception as exc:
-        log.exception("faktura %s: chyba v kroku %s", iid, step)
+        config, _ = settings(warn=False)
+        log.error("faktura %s: chyba v kroku %s\n%s", iid, step, redact_keys(traceback.format_exc().rstrip(), config))
         with db() as c:
-            c.execute("update invoices set state='error', error=? where id=?", (f"{step}: {exc}"[:500], iid))
+            c.execute("update invoices set state='error', error=? where id=?", (redact_keys(f"{step}: {exc}", config)[:500], iid))
 
 # ---------- obrázky (robots.txt, og:image jako záloha) ----------
 
@@ -1535,8 +1572,11 @@ def person_seg(persons, checked, label_id):
 def invoice_error(error):
     """Translate current and historic stored errors without displaying exceptions."""
     error = error or ""
-    if error in ("LLM: Foundry není nastaveno.", "Foundry není nastaveno."):
+    detail = error.removeprefix("LLM: ")
+    if detail in ("Foundry není nastaveno.", "Čtení dokladů není nastaveno."):
         return "Čtení dokladů zatím není zapnuté. Doklad je uložený. Až ho správce zapne ve Správě, klikni na Přečíst znovu."
+    if re.fullmatch(r"(?:Foundry|OpenAI) HTTP 429: [a-zA-Z0-9_.-]{1,64} / insufficient_quota", detail):
+        return "Čtení dokladů teď nejde, účet služby nemá kredit. Řekni správci."
     if error.startswith("Dnešní limit čtení ("):
         return "Na dnešek je čtení dokladů vyčerpané. Zítra klikni na Přečíst znovu."
     if error.startswith("Doklad se nepodařilo přečíst ani na 3 pokusy."):
@@ -1906,13 +1946,64 @@ def invoice_page(admin, inv_id):
 def admin_shell(title, body, user, current="", head_extra=""):
     links = (("/admin#aktualizace", "Aktualizace"), ("/admin#foundry", "Čtení dokladů"),
              ("/admin#osoby", "Kdo nahrává doklady"), ("/admin#kategorie", "Kategorie"),
-             ("/admin/provoz", "Provoz"), ("/ucet", "Účet správce"))
+             ("/admin/provoz", "Provoz"), ("/ucet", "Účet správce"), ("/admin/o-aplikaci", "O aplikaci"))
     current_attr = ' aria-current="page"'
     menu = "".join(f'<a href="{href}"{current_attr if href == current else ""}>{label}</a>'
                    for href, label in links)
     return page(title, f'<div class="sprava"><nav class="sprava-menu" aria-label="Správa">{menu}</nav>'
                 f'<div class="sprava-obsah"><h1>{title}</h1><div>{body}</div></div></div>',
                 user, active="sprava", head_extra=head_extra)
+
+
+def about_page(user):
+    files = {}
+    for name in ("CHANGELOG.md", "LICENSE"):
+        try:
+            files[name] = Path(HERE, name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError) as exc:
+            log.warning("o aplikaci: soubor %s nejde přečíst (%s)", name, type(exc).__name__)
+    heading = re.search(rf"^## {re.escape(VERSION)} – ([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})$",
+                        files.get("CHANGELOG.md", ""), re.M)
+    released = cz_date(heading[1]) if heading else "–"
+    version = E(VERSION) + (f' <span class="mute">vydaná {released}</span>' if released != "–" else "")
+    repo = "https://github.com/vitezslavs/nakupy"
+    external = 'target="_blank" rel="noopener"'
+    rows = [
+        ("Verze", f'{version} · <a href="{repo}/releases/tag/v{E(VERSION)}" {external}>co je nového</a>'),
+        ("Licence", "MIT · svobodný software"),
+        ("Zdrojový kód", f'<a href="{repo}" {external}>github.com/vitezslavs/nakupy</a>'),
+        ("Autor", "Vítězslav Snorich"),
+        ("Web", f'<a href="https://vitezslavsnorich.cz" {external}>vitezslavsnorich.cz</a>'),
+        ("Nahlásit chybu", f'<a href="{repo}/issues" {external}>GitHub Issues</a>'),
+    ]
+    license_text = ""
+    if "LICENSE" in files:
+        license_text = f'<details><summary>Celé znění licence MIT</summary><pre>{E(files["LICENSE"])}</pre></details>'
+    config, _ = settings()
+    reading = "zatím nenastavené"
+    provider = config["NAKUPY_PROVIDER"]
+    if (provider == "openai" and config["NAKUPY_OPENAI_KEY"]
+            or provider == "foundry" and config["AZURE_FOUNDRY_ENDPOINT"] and config["AZURE_FOUNDRY_KEY"]):
+        service = "OpenAI" if provider == "openai" else "Azure AI Foundry"
+        model = E(redact_keys(config["NAKUPY_MODEL"], config))
+        reading = f"{service} (model {model}), placená služba mimo aplikaci"
+    with contextlib.closing(db()) as c:
+        oldest = c.execute("select min(uploaded) from invoices").fetchone()[0]
+    db_size = f"{os.path.getsize(db_path()) / 1e6:.1f}".replace(".", ",")
+    runtime = "Běží v Dockeru" if CODE is not None else "Běží bez Dockeru"
+    since = f" · data od {cz_date(oldest)}" if oldest else ""
+    body = f"""<div class="karta karta-dvoje o-aplikaci"><div>
+<img src="/static/logo.svg" alt="" class="o-aplikaci-logo"><h2>Nákupy</h2>
+<p class="mute">rodinný šuplík na doklady a věci</p>{facts(rows)}</div><div>
+<h2>Licence</h2><p>Aplikaci smíš používat, upravovat a šířit, jen v ní nech uvedeného autora. Je bez záruky.</p>{license_text}
+<h2>Použité cizí části</h2><ul>
+<li>Písma Atkinson Hyperlegible Next, Fraunces a JetBrains Mono · SIL Open Font License 1.1</li>
+<li>Python {sys.version_info.major}.{sys.version_info.minor} a SQLite · licence PSF a public domain</li>
+<li>Čtení dokladů · {reading}</li></ul>
+<h2>Technické údaje</h2><p>{runtime} · databáze {db_size} MB{since}</p></div></div>"""
+    return admin_shell("O aplikaci", body, user, current="/admin/o-aplikaci")
 
 
 def account_page(user, msg=""):
@@ -2085,30 +2176,37 @@ def admin_page(admin, msg="", msg_target="", foundry_msg="", update_offer=None, 
 <input name="name" value="{E(k['name'])}" aria-label="Název kategorie" required><button class="btn btn-mala">Přejmenovat</button></form></td>
 <td class="mute">{pl(k['n'], 'věc', 'věci', 'věcí')}</td></tr>""" for k in cats)
     config, sources = settings()
-    endpoint, key = config["AZURE_FOUNDRY_ENDPOINT"], config["AZURE_FOUNDRY_KEY"]
+    provider, model = config["NAKUPY_PROVIDER"], config["NAKUPY_MODEL"]
+    openai = provider == "openai"
+    endpoint = config["AZURE_FOUNDRY_ENDPOINT"]
+    key_field = "NAKUPY_OPENAI_KEY" if openai else "AZURE_FOUNDRY_KEY"
+    key = config[key_field] if provider in PRICE else ""
     masked = ("••••" + (key[-4:] if len(key) > 4 else "")) if key else "–"
     labels = {"env": "nastaveno v instalaci (proměnné prostředí), tady se nemění", "gui": "nastaveno ve Správě",
               "dev": "z vývojového souboru", "default": "výchozí"}
-    configured = endpoint and key
-    fields = (("Adresa služby", "AZURE_FOUNDRY_ENDPOINT"), ("Přístupový klíč", "AZURE_FOUNDRY_KEY"),
-              ("Model", "NAKUPY_MODEL"))
-    verified = config["NAKUPY_FOUNDRY_OK"]
-    verified = verified.replace(key, "••••") if key else verified
+    configured = key and (openai or endpoint)
+    service = {"openai": "OpenAI", "foundry": "Azure AI Foundry"}.get(provider, provider)
+    fields = (("Poskytovatel", "NAKUPY_PROVIDER", service),
+              ("Adresa služby", None if openai else "AZURE_FOUNDRY_ENDPOINT",
+               f"{OPENAI_BASE} (pevná)" if openai else endpoint if provider == "foundry" else ""),
+              ("Přístupový klíč", key_field, masked),
+              ("Model", "NAKUPY_MODEL", model))
+    verified = redact_keys(config["NAKUPY_FOUNDRY_OK"], config)
     status = reading_status(configured, verified)
     if not configured:
         status += ", nové doklady se nepřečtou."
-    model = config["NAKUPY_MODEL"]
-    if model not in PRICE:
-        label = model.replace(key, "••••") if key else model
+    if provider not in PRICE:
+        label = redact_keys(provider, config)
+        status = status_word(False, f"Neznámý poskytovatel čtení {label}, doklady se nečtou.")
+    elif model not in PRICE[provider]:
+        label = redact_keys(model, config)
         status = status_word(False, f"Model {label} není schválený, doklady se nečtou.")
     rows = [("Stav", status)]
-    for label, k in fields:
-        value = masked if k == "AZURE_FOUNDRY_KEY" else config[k]
-        if key and k != "AZURE_FOUNDRY_KEY":
-            value = value.replace(key, "••••")
-        val = f'<span class="model">{E(value)}</span>' if k.startswith("NAKUPY_MODEL") else E(value or "–")
-        if k in sources:
-            val += f' <span class="mute">({labels[sources[k]]})</span>'
+    for label, k, value in fields:
+        value = E(redact_keys(value, config) or "–")
+        val = f'<span class="model">{value}</span>' if k == "NAKUPY_MODEL" else value
+        if k in sources or k == "NAKUPY_PROVIDER":
+            val += f' <span class="mute">({labels[sources.get(k, "default")]})</span>'
         rows.append((label, val))
     try:
         limit, source = daily_limit_setting()
@@ -2122,18 +2220,31 @@ def admin_page(admin, msg="", msg_target="", foundry_msg="", update_offer=None, 
         limit_editor = f"""<form method="post" action="/admin/strop#foundry">
 {field('strop', 'Denní strop v USD', limit, hint='0 zastaví placené čtení i hledání fotek.')}
 <div class="akce"><button class="btn">Uložit strop</button></div></form>"""
-    endpoint = endpoint.replace(key, "") if key else endpoint  # heslo neukazovat ani v jiném poli
     editor = ""
     if "env" not in sources.values():
-        saved = config["NAKUPY_FOUNDRY_MODELS"].split(",")
-        models = [m for m in PRICE if m in saved] or PRICE
-        editor = f"""<form method="post" action="/admin/foundry#foundry">
-{field('AZURE_FOUNDRY_ENDPOINT', 'Adresa služby Azure AI Foundry', endpoint, 'url', 'Najdeš ji v portálu Azure AI Foundry u svého projektu. Začíná https://')}
+        offered = set()
+        for selected, prices in PRICE.items():
+            saved = config[f"NAKUPY_{selected.upper()}_MODELS"].split(",")
+            offered.update(m for m in prices if saved == [""] or m in saved)
+        models = dict.fromkeys(m for prices in PRICE.values() for m in prices if m in offered)
+        hint = "<small>Nech prázdné a zůstane dosavadní klíč.</small>"
+        editor = f"""<form method="post" action="/admin/foundry#foundry" class="cteni-form" novalidate>
+<fieldset class="pole"><legend>Kdo čte doklady</legend><div class="segment">
+<label><input type="radio" name="NAKUPY_PROVIDER" value="foundry"{' checked' if provider == 'foundry' else ''}><span>Azure AI Foundry</span></label>
+<label><input type="radio" name="NAKUPY_PROVIDER" value="openai"{' checked' if openai else ''}><span>OpenAI</span></label>
+</div><small>Čte vždy jen jeden. Klíč toho druhého zůstane uložený pro případ, že přepneš zpátky.</small></fieldset>
+<div class="cteni-foundry">
+{field('AZURE_FOUNDRY_ENDPOINT', 'Adresa služby Azure AI Foundry', redact_keys(endpoint, config, ''), 'url', 'Najdeš ji v portálu Azure AI Foundry u svého projektu. Začíná https://')}
 <div class="pole"><label for="f-foundry-key">Přístupový klíč</label>
 <input id="f-foundry-key" name="AZURE_FOUNDRY_KEY" type="password" autocomplete="new-password">
-{'<small>Nech prázdné a zůstane dosavadní klíč.</small>' if key else ''}</div>
+{hint if config["AZURE_FOUNDRY_KEY"] else ''}</div></div>
+<div class="cteni-openai">
+<div class="pole"><label for="f-openai-key">Přístupový klíč OpenAI</label>
+<input id="f-openai-key" name="NAKUPY_OPENAI_KEY" type="password" autocomplete="new-password">
+<small>Adresa je pevná, nic nevyplňuješ. platform.openai.com → API keys.</small>
+{hint if sources.get("NAKUPY_OPENAI_KEY") == "gui" else ''}</div></div>
 <div class="pole"><label for="f-NAKUPY_MODEL">Model</label><select name="NAKUPY_MODEL" id="f-NAKUPY_MODEL">
-{"".join(opt(m, m, model) for m in models)}</select><small>Čte doklady a hledá fotky věcí.</small></div>
+{"".join(opt(m, m, model) for m in models if redact_keys(m, config) == m)}</select><small>Čte doklady a hledá fotky věcí.</small></div>
 <button class="btn btn-hlavni">Ověřit a uložit</button></form>"""
     # Stejná cesta s kotvou nestačí: prohlížeč může zůstat ve starém dokumentu.
     running = CODE is not None and UPDATE_RUNNING.is_set()
@@ -2188,12 +2299,12 @@ def checks():
     except OSError as exc:
         failures["dirs"] = type(exc).__name__
     config, _ = settings(warn=False)
-    foundry_ok = bool(config["AZURE_FOUNDRY_ENDPOINT"] and config["AZURE_FOUNDRY_KEY"])
+    provider = config["NAKUPY_PROVIDER"]
+    foundry_ok = bool(provider == "openai" and config["NAKUPY_OPENAI_KEY"]
+                      or provider == "foundry" and config["AZURE_FOUNDRY_ENDPOINT"] and config["AZURE_FOUNDRY_KEY"])
     if not foundry_ok:
         failures["foundry"] = "NotConfigured"
-    verified = config["NAKUPY_FOUNDRY_OK"]
-    if foundry_ok and config["AZURE_FOUNDRY_KEY"] in verified:
-        verified = ""
+    verified = redact_keys(config["NAKUPY_FOUNDRY_OK"], config)
     try:
         free = shutil.disk_usage(DATA).free
         disk = f"{free / 1e9:.2f}".replace(".", ",") + "\u00a0GB"
@@ -2226,6 +2337,7 @@ def ops_page(user, query):
     if UPDATE_API != GITHUB_API:
         status_rows.append(("Zdroj aktualizací", status_word(False, "Aktualizace se hledají v testovacím zdroji, ne na GitHubu")))
     only, since, text = (query.get(key, [""])[0] for key in ("jen", "od", "text"))
+    config, _ = settings(warn=False)
     since = dt.date.fromisoformat(since).isoformat() if date_or_none(since) else ""
     text = text.strip()[:300]
     with db() as c:
@@ -2259,16 +2371,13 @@ def ops_page(user, query):
                     entries.append((line.rstrip("\n"), cls))
     except OSError:
         entries.clear()
-    rows = "".join(f'<div class="{cls}">{E(line)}</div>' for line, cls in reversed(entries))
+    rows = "".join(f'<div class="{cls}">{E(redact_keys(line, config))}</div>' for line, cls in reversed(entries))
     reading = [("Stav", reading_status(ok, value)) for key, ok, value in results if key == "foundry"]
     reading.extend([("Dnes", today),
                     ("Tento měsíc", money(cost[1], "USD", decimals=2)), ("Celkem", money(cost[0], "USD", decimals=2))])
-    key = settings(warn=False)[0]["AZURE_FOUNDRY_KEY"]
     err = ""
     for r in errs:
-        raw = r["error"] or ""
-        if key:
-            raw = raw.replace(key, "…")
+        raw = redact_keys(r["error"] or "", config, "…")
         err += (f'<li><a href="/faktura/{r["id"]}">{E(r["orig_name"] or str(r["id"]))}</a> ({E(r["name"])}): '
                 f'{E(invoice_error(r["error"]))}<small><code>{E(redact_diagnostic(raw))}</code></small></li>')
     ni = "".join(f'<li><a href="/vec/{r["id"]}">{E(r["name"])}</a></li>' for r in noimg)
@@ -2283,7 +2392,7 @@ def ops_page(user, query):
 {f'<section class="sekce"><h2>Věci bez fotky</h2><div class="karta"><ul class="veci-bez-fotky">{ni}</ul></div></section>' if noimg else ''}
 <section class="sekce" id="log"><h2>Záznam událostí</h2>
 <form class="karta" action="/admin/provoz#log" method="get">
-<div class="filtr-pole">{field('od', 'Od data', since, 'date')}{field('text', 'Text nebo kód chyby', text)}
+<div class="filtr-pole">{field('od', 'Od data', since, 'date')}{field('text', 'Text nebo kód chyby', redact_keys(text, config))}
 <fieldset class="pole filtr-logu"><legend>Co ukázat</legend><div class="segment">
 <label><input type="radio" name="jen" value=""{"" if only else " checked"}><span>Vše</span></label>
 <label><input type="radio" name="jen" value="chyby"{" checked" if only else ""}><span>Jen varování a chyby</span></label>
@@ -2512,7 +2621,7 @@ class H(BaseHTTPRequestHandler):
         self.auth()
         if u.path == "/prihlasit":
             return self.send(303, loc="/admin") if self.user else self.html(login_page())
-        if u.path in ("/ucet", "/admin", "/admin/provoz", "/admin/provoz/log") and not self.user:
+        if u.path in ("/ucet", "/admin", "/admin/provoz", "/admin/provoz/log", "/admin/o-aplikaci") and not self.user:
             return self.send(303, loc="/prihlasit")
         m = re.fullmatch(r"/(vec|faktura|img|soubor)/(\d+)", u.path)
         if u.path == "/":
@@ -2530,6 +2639,8 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == "/admin/provoz":
             return self.html(ops_page(self.user, urllib.parse.parse_qs(u.query)))
+        if u.path == "/admin/o-aplikaci":
+            return self.html(about_page(self.user))
         if u.path == "/admin/provoz/log":
             try:
                 with open(os.path.join(DATA, "app.log"), "rb") as f:
@@ -2537,6 +2648,7 @@ class H(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 return self.html(page("Záznam zatím nevznikl", '<h1>Záznam zatím nevznikl</h1><p>Zkus to později.</p>'
                                       '<p><a href="/admin/provoz">← Zpět na provoz</a></p>', self.user, active="sprava"), 404)
+            body = redact_keys(body.decode("utf-8", "replace"), settings(warn=False)[0]).encode()
             return self.send(200, body, "text/plain; charset=utf-8",
                              headers=[("Content-Disposition", 'attachment; filename="app.log"')], cache="no-store")
         claim = re.fullmatch(r"/vec/(\d+)/reklamace", u.path)
@@ -2666,7 +2778,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(429)
         message = client_text(data["message"], 2048)
         # Chybová zpráva může sama obsahovat URL nebo parametry. Nepřebírat celé URL ani hodnoty.
-        message = redact_diagnostic(message)
+        message = redact_diagnostic(redact_keys(message, settings(warn=False)[0], "…"))
         log.warning("prohlížeč: %s (stránka %s, soubor %s, řádek %d)", message[:300] or "-",
                     client_path(data["page"]), client_path(data["file"]), data["line"])
         return self.send(204)
@@ -2987,55 +3099,85 @@ class H(BaseHTTPRequestHandler):
             return self.save_daily_limit(form)
         if path == "/admin/foundry":
             config, sources = settings()
-            keys = ("AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_KEY", "NAKUPY_MODEL")
-            values = [form.get(k, "") for k in keys]
+            provider = form.get("NAKUPY_PROVIDER", "foundry")
+            openai = provider == "openai"
+            service = "OpenAI" if openai else "Foundry"
+            key_field = "NAKUPY_OPENAI_KEY" if openai else "AZURE_FOUNDRY_KEY"
+            offer_field = "NAKUPY_OPENAI_MODELS" if openai else "NAKUPY_FOUNDRY_MODELS"
+            endpoint_field = "AZURE_FOUNDRY_ENDPOINT"
+            values = (OPENAI_BASE if openai else form.get(endpoint_field, ""),
+                      form.get(key_field, ""), form.get("NAKUPY_MODEL", ""))
+            missing = "Vyplň adresu, klíč a model."
+            not_offered = "Model {m} tvůj účet OpenAI nenabízí."
+            previous = config[key_field]
             msg = ""
             if "env" in sources.values():
                 msg = "Čtení dokladů je nastavené v instalaci, tady se nemění."
+            elif not isinstance(provider, str) or provider not in PRICE:
+                msg = "Vyber, kdo čte doklady."
             elif not all(isinstance(v, str) for v in values):
-                msg = "Vyplň adresu, klíč a model."
+                if openai:
+                    msg = "Vyplň klíč." if not isinstance(values[1], str) else "Vyber model ze seznamu."
+                else:
+                    msg = missing
             else:
                 endpoint, entered, model = (v.strip() for v in values)
-                previous = config["AZURE_FOUNDRY_KEY"]
                 key = entered or previous
-                if not all((endpoint, key, model)):
-                    msg = "Vyplň adresu, klíč a model."
-                elif not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9._~/-]*)?", endpoint) \
-                        or len(endpoint) > 2048 or (key and key in endpoint):
+                if openai and not key:
+                    msg = "Vyplň klíč."
+                elif not openai and not all((endpoint, key, model)):
+                    msg = missing
+                elif not openai and (not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9._~/-]*)?", endpoint)
+                                     or len(endpoint) > 2048 or key in endpoint or redact_keys(endpoint, config) != endpoint):
                     msg = "Adresa musí začínat https:// a nesmí obsahovat klíč ani nic za otazníkem."
                 elif not re.fullmatch(r"[!-~]{1,1024}", key) or any(c in key for c in "\"'"):
                     msg = "Klíč má neplatný tvar. Zkopíruj ho z portálu znovu."
-                elif model not in PRICE:
+                elif model not in PRICE[provider]:
                     msg = "Vyber model ze seznamu."
             if not msg:
-                candidate = dict(zip(keys, (endpoint, key, model)))
-                candidate["NAKUPY_FOUNDRY_MODELS"] = ""
+                prices = PRICE[provider]
+                candidate = {"NAKUPY_PROVIDER": provider, key_field: key, "NAKUPY_MODEL": model, offer_field: ""}
+                if not openai:
+                    candidate[endpoint_field] = endpoint
+                verify_config = config | candidate
                 step, current = "klíč", "-"
+                safe_model = redact_keys(redact_keys(model, verify_config), config)
                 try:
-                    result = foundry("GET", "/models", config=candidate, verify=True)
+                    result = foundry("GET", "/models", config=verify_config, verify=True)
                     if not isinstance(result, dict) or result.get("error"):
                         raise RuntimeError("neplatná odpověď")
-                    try:
-                        base = endpoint.split("/chat/completions")[0].rstrip("/").removesuffix("/v1")
-                        result = foundry("GET", "/deployments?api-version=2022-12-01",
-                                         config=candidate | {"AZURE_FOUNDRY_ENDPOINT": base}, verify=True)
-                        rows = result.get("data") if isinstance(result, dict) and not result.get("error") else None
-                        if not isinstance(rows, list) or not all(isinstance(d, dict) and isinstance(d.get("id"), str)
-                                                                and isinstance(d.get("status"), str) for d in rows):
+                    deployed = None
+                    if openai:
+                        rows = result.get("data")
+                        if not isinstance(rows, list) or not all(isinstance(d, dict) and isinstance(d.get("id"), str) for d in rows):
                             raise ValueError("neplatná odpověď")
-                        deployed = {d["id"] for d in rows if d["status"] == "succeeded"}
-                    except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
-                        status, code, kind = exc.args if isinstance(exc, RuntimeError) and len(exc.args) == 3 else ("-", "-", "-")
-                        log.warning("ověření Foundry: %s, krok seznam nasazení, HTTP %s, error.code=%s, error.type=%s",
-                                    self.who(), status, code, kind)
+                        deployed = {d["id"] for d in rows}
                     else:
-                        candidate["NAKUPY_FOUNDRY_MODELS"] = ",".join(m for m in PRICE if m in deployed)
+                        try:
+                            base = endpoint.split("/chat/completions")[0].rstrip("/").removesuffix("/v1")
+                            result = foundry("GET", "/deployments?api-version=2022-12-01",
+                                             config=verify_config | {endpoint_field: base}, verify=True)
+                            rows = result.get("data") if isinstance(result, dict) and not result.get("error") else None
+                            if not isinstance(rows, list) or not all(isinstance(d, dict) and isinstance(d.get("id"), str)
+                                                                    and isinstance(d.get("status"), str) for d in rows):
+                                raise ValueError("neplatná odpověď")
+                            deployed = {d["id"] for d in rows if d["status"] == "succeeded"}
+                        except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
+                            status, code, kind = exc.args if isinstance(exc, RuntimeError) and len(exc.args) == 3 else ("-", "-", "-")
+                            log.warning("ověření Foundry: %s, krok seznam nasazení, HTTP %s, error.code=%s, error.type=%s",
+                                        self.who(), status, redact_keys(code, config), redact_keys(kind, config))
+                    if deployed is not None:
+                        candidate[offer_field] = ",".join(m for m in prices if m in deployed)
                         if model not in deployed:
-                            log.warning("ověření Foundry: %s, krok model, model %s, není v seznamu nasazení", self.who(), model)
-                            msg = (f"Model {model} v téhle službě není nasazený. "
-                                   "Nasaď ho v portálu Azure AI Foundry pod stejným názvem.")
+                            if openai:
+                                log.warning("ověření OpenAI: %s, krok model, model %s, účet ho nenabízí", self.who(), safe_model)
+                                msg = not_offered.format(m=safe_model)
+                            else:
+                                log.warning("ověření Foundry: %s, krok model, model %s, není v seznamu nasazení", self.who(), safe_model)
+                                msg = (f"Model {safe_model} v téhle službě není nasazený. "
+                                       "Nasaď ho v portálu Azure AI Foundry pod stejným názvem.")
                     if not msg:
-                        step, current = "model", model
+                        step, current = "model", safe_model
                         with LLM_LOCK:
                             with db() as c:
                                 blocked = limit_hit(c, "-", "-", "ověření modelu")
@@ -3044,18 +3186,24 @@ class H(BaseHTTPRequestHandler):
                             else:
                                 result = foundry("POST", "/responses",
                                                  {"model": model, "input": "Odpověz jen OK.", "max_output_tokens": 16,
-                                                  "reasoning": {"effort": "low"}}, config=candidate, verify=True)
+                                                  "reasoning": {"effort": "low"}}, config=verify_config, verify=True)
                         if not msg and (not isinstance(result, dict) or result.get("error")
                                         or result.get("status") not in ("completed", "incomplete")):
                             raise RuntimeError("neplatná odpověď")
                 except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
                     status = exc.args[0] if exc.args and type(exc.args[0]) is int and isinstance(exc, RuntimeError) else None
                     code, kind = exc.args[1:] if status is not None else ("-", "-")
-                    log.warning("ověření Foundry: %s, krok %s, model %s, HTTP %s, error.code=%s, error.type=%s",
-                                self.who(), step, current, status or "-", code, kind)
-                    if step == "klíč" and status == 401:
+                    log.warning("ověření %s: %s, krok %s, model %s, HTTP %s, error.code=%s, error.type=%s",
+                                service, self.who(), step, current, status or "-", redact_keys(code, config), redact_keys(kind, config))
+                    if openai and status == 401:
+                        msg = "OpenAI klíč nepřijalo. Zkopíruj ho z platform.openai.com znovu."
+                    elif openai and status == 429 and kind == "insufficient_quota":
+                        msg = "Účet OpenAI nemá kredit. Dobij ho na platform.openai.com."
+                    elif openai and step == "model" and status == 404 and code == "model_not_found":
+                        msg = not_offered.format(m=current)
+                    elif not openai and step == "klíč" and status == 401:
                         msg = "Služba klíč nepřijala. Zkontroluj, že patří k zadané adrese."
-                    elif step == "model" and status == 404:
+                    elif not openai and step == "model" and status == 404:
                         msg = f"Model {current} v téhle službě není nasazený. Vyber jiný, nebo ho v portálu nasaď."
                     else:
                         msg = "Službu se nepodařilo ověřit. Zkontroluj adresu a zkus to znovu."
@@ -3063,26 +3211,36 @@ class H(BaseHTTPRequestHandler):
                 candidate["NAKUPY_FOUNDRY_OK"] = now()
                 tmp = None
                 try:
-                    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA, delete=False) as f:
-                        tmp = f.name  # soubor je už od vytvoření 0600
-                        for k, v in candidate.items():
-                            f.write(f"{k}={v}\n")
-                        f.flush()
-                        os.fsync(f.fileno())
-                    os.replace(tmp, os.path.join(DATA, "foundry.env"))
-                    tmp = None
-                except OSError:
-                    log.warning("nastavení Foundry: %s, zápis selhal", self.who())
+                    dest = os.path.join(DATA, "foundry.env")
+                    with LLM_LOCK:
+                        stored = {}
+                        with contextlib.suppress(FileNotFoundError):
+                            stored = env_file(dest)
+                        inactive = (endpoint_field, "AZURE_FOUNDRY_KEY", "NAKUPY_FOUNDRY_MODELS") if openai else (
+                            "NAKUPY_OPENAI_KEY", "NAKUPY_OPENAI_MODELS")
+                        saved = {k: stored[k] for k in inactive if k in stored} | candidate
+                        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA, delete=False) as f:
+                            tmp = f.name  # soubor je už od vytvoření 0600
+                            for k, v in saved.items():
+                                f.write(f"{k}={v}\n")
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.replace(tmp, dest)
+                        tmp = None
+                except (OSError, UnicodeError):
+                    log.warning("nastavení %s: %s, zápis selhal", service, self.who())
                     msg = "Ověření prošlo, ale nastavení se nepodařilo uložit."
                 finally:
                     if tmp:
-                        with contextlib.suppress(FileNotFoundError):
+                        with contextlib.suppress(OSError):
                             os.unlink(tmp)
             if msg:
                 return self.html(admin_page(self.user, foundry_msg=f'<p class="zprava chyba">{E(msg)}</p>'))
-            hostname = urllib.parse.urlsplit(endpoint).hostname
-            log.info("nastavení Foundry: %s, zdroj Správa, host %s, model %s, nasazené schválené %s, klíč změněn: %s",
-                     self.who(), hostname, model, candidate["NAKUPY_FOUNDRY_MODELS"] or "neznámé", "ano" if key != previous else "ne")
+            hostname = redact_keys(urllib.parse.urlsplit(endpoint).hostname, verify_config)
+            offer = redact_keys(redact_keys(candidate[offer_field], verify_config), config)
+            log.info("nastavení %s: %s, zdroj Správa, host %s, model %s, %s %s, klíč změněn: %s",
+                     service, self.who(), hostname, safe_model, "nabídka" if openai else "nasazené schválené",
+                     offer or "neznámé", "ano" if key != previous else "ne")
             return self.send(303, loc="/admin#foundry")
         m = re.fullmatch(r"/admin/(uzivatel|kategorie)(?:/(\d+))?(?:/(\w+))?", path)
         if not m:
@@ -3176,7 +3334,10 @@ def selftest():
         effective, sources = settings()
         read_env.assert_called_once_with(os.path.join(DATA, "foundry.env"))
         assert not effective["AZURE_FOUNDRY_KEY"] and not sources
-        assert PRICE == {"gpt-6.2-sol": (2.0, 0.10, 2.5, 10.0)}
+        assert effective["NAKUPY_PROVIDER"] == "foundry" and not effective["NAKUPY_OPENAI_KEY"]
+        assert not effective["NAKUPY_OPENAI_MODELS"]
+        assert PRICE == {p: {MODEL: (2.0, 0.10, 2.5, 10.0)} for p in ("foundry", "openai")}
+        assert SEARCH_USD == {"foundry": 0.007, "openai": 0.010}
         assert effective["NAKUPY_MODEL"] == MODEL and "NAKUPY_MODEL_IMG" not in effective
     assert PROXY == os.environ.get("NAKUPY_PROXY", ""), "NAKUPY_PROXY musí být ve výchozím stavu prázdné"
     with patch.object(sys.modules[__name__], "PROXY", ""):
@@ -3450,6 +3611,7 @@ def selftest_http(person, item, inv):
         with db() as c:
             admin = session_user(c, http.cookies.SimpleCookie(ck)["s"].value)
         assert admin and admin["email"] == "a@x" and admin["is_admin"] == 1, "login session not visible after HTTP 303"
+        selftest_about(req, ck)
         assert req("/admin", cookie=ck)[0] == 200 and 'Smazat věc</button>' in req(f"/vec/{item}", cookie=ck)[2]
         assert "Tahle instalace se aktualizuje ručně." in req("/admin", cookie=ck)[2]
         route = UPDATE_ROUTE + "/zkontrolovat"
@@ -3653,7 +3815,8 @@ def selftest_http(person, item, inv):
 
                 route = "/admin/foundry"
                 ep, secret = "AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_KEY"
-                key, rejected = "fake-foundry-secret-A1B2", "fake-foundry-rejected-X9Y8"
+                key = "".join(("fake-foundry-", "secret-A1B2"))
+                rejected = "".join(("fake-foundry-", "rejected-X9Y8"))
                 config = {ep: "https://nakupy-f2.invalid/openai/v1", secret: key, "NAKUPY_MODEL": MODEL}
                 deployments_url = "https://nakupy-f2.invalid/openai/deployments?api-version=2022-12-01"
                 saved = Path(scratch, "foundry.env")
@@ -3672,6 +3835,11 @@ def selftest_http(person, item, inv):
                     with patch.dict(os.environ, {"NAKUPY_MODEL": "gpt-6-luna"}):
                         body = req("/admin", cookie=ck)[2]
                         assert '<span class="r-chyba">✗ Model gpt-6-luna není schválený, doklady se nečtou.</span>' in body
+                    with patch.dict(os.environ, {"NAKUPY_PROVIDER": "xyz"}):
+                        s, _, body = req("/admin", cookie=ck)
+                        assert s == 200 and ('<span class="r-chyba">✗ Neznámý poskytovatel čtení xyz, '
+                                             'doklady se nečtou.</span>') in body
+                        build.assert_not_called()
                     s, _, body = req(route, config | {"NAKUPY_MODEL": "gpt-6-luna"}, cookie=ck)
                     assert s == 200 and "Vyber model ze seznamu." in body and not saved.exists() and not build.called
                     listing = io.BytesIO(deployed)
@@ -3760,6 +3928,163 @@ def selftest_http(person, item, inv):
                         assert req(route, config, cookie=ck)[0] == 200 and not network.called and saved.read_bytes() == before
                     saved.unlink()
                     assert settings()[0][ep] == "https://dev.invalid" and settings()[0]["NAKUPY_MODEL"] == MODEL
+
+                    provider, openai_secret = "NAKUPY_PROVIDER", "NAKUPY_OPENAI_KEY"
+                    openai_key = "".join(("fake-open", "ai-secret-C3D4"))
+                    form = {provider: "openai", openai_secret: openai_key, "NAKUPY_MODEL": MODEL,
+                            ep: "neplatná a ignorovaná adresa", secret: "ignorovaný klíč"}
+                    models = json.dumps({"data": [{"id": MODEL}, {"id": "cizi-model"}]}).encode()
+                    credit = b'{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota"}}'
+                    network.reset_mock()
+                    with patch.dict(os.environ, {"OPENAI_API_KEY": openai_key}):
+                        s, _, body = req(route, form | {openai_secret: ""}, cookie=ck)
+                        assert s == 200 and "Vyplň klíč." in body and not saved.exists()
+                    for invalid, message in (({provider: "xyz"}, "Vyber, kdo čte doklady."),
+                                             ({openai_secret: "bad key"}, "Klíč má neplatný tvar."),
+                                             ({"NAKUPY_MODEL": "cizi-model"}, "Vyber model ze seznamu.")):
+                        s, _, body = req(route, form | invalid, cookie=ck)
+                        assert s == 200 and message in body and not saved.exists()
+                    network.assert_not_called()
+                    network.side_effect = [io.BytesIO(models), io.BytesIO(b'{"status":"completed"}')]
+                    assert req(route, form, cookie=ck)[0] == 303
+                    assert not {ep, secret} & env_file(saved).keys(), "OpenAI nesmí kopírovat vývojové Foundry hodnoty"
+                    with patch.object(sys.modules[__name__], "ENV_FILE", ""):
+                        s, _, body = req("/health")
+                        assert s == 200 and json.loads(body)["checks"]["foundry"] is True
+                        assert "Čtení dokladů · OpenAI (model " + MODEL in req("/admin/o-aplikaci", cookie=ck)[2]
+
+                    # Obě uložené konfigurace přežijí přepnutí, ale připlížená pole nikoli.
+                    saved.write_text(f"{ep}={config[ep]}\n{secret}={key}\nNAKUPY_FOUNDRY_MODELS={MODEL}\n"
+                                     "CIZI_KLIC=zahodit\n", encoding="utf-8")
+                    before = saved.read_bytes()
+                    openai_model_missing = f"Model {MODEL} tvůj účet OpenAI nenabízí."
+                    for responses, message, methods in (
+                        ([io.BytesIO(b'{"data":[{"id":"cizi-model"}]}')], openai_model_missing, ["GET"]),
+                        ([io.BytesIO(b'{"data":[{}]}')], "nepodařilo ověřit", ["GET"]),
+                        ([urllib.error.HTTPError(OPENAI_BASE, 401, "", {}, io.BytesIO(b"{}"))],
+                         "OpenAI klíč nepřijalo.", ["GET"]),
+                        ([io.BytesIO(models), urllib.error.HTTPError(OPENAI_BASE, 404, "", {},
+                                                                    io.BytesIO(b'{"error":{"code":"model_not_found"}}'))],
+                         openai_model_missing, ["GET", "POST"]),
+                        ([io.BytesIO(models), urllib.error.HTTPError(OPENAI_BASE, 429, "", {}, io.BytesIO(credit))],
+                         "Účet OpenAI nemá kredit.", ["GET", "POST"]),
+                    ):
+                        network.reset_mock()
+                        network.side_effect = responses
+                        s, _, body = req(route, form, cookie=ck)
+                        assert s == 200 and message in body and saved.read_bytes() == before
+                        assert settings()[0][provider] == "foundry"
+                        assert [p.args[0].method for p in network.call_args_list] == methods
+                    network.reset_mock()
+                    network.side_effect = [io.BytesIO(models)]
+                    with patch.dict(os.environ, {"NAKUPY_DAILY_USD": "0"}):
+                        s, _, body = req(route, form, cookie=ck)
+                        assert s == 200 and "Na dnešek je čtení dokladů vyčerpané." in body and saved.read_bytes() == before
+                    network.assert_called_once()
+                    assert network.call_args.args[0].method == "GET"
+                    network.reset_mock()
+                    with patch.dict(os.environ, {"NAKUPY_OPENAI_KEY": openai_key}):
+                        s, _, body = req(route, form, cookie=ck)
+                        assert s == 200 and "tady se nemění" in body and "Ověřit a uložit" not in body
+                        assert saved.read_bytes() == before
+                        network.assert_not_called()
+                    network.side_effect = [io.BytesIO(models), io.BytesIO(b'{"status":"completed"}')]
+                    before_files = set(saved.parent.iterdir())
+                    with patch("os.replace", side_effect=OSError("test zápisu")) as replace:
+                        s, _, body = req(route, form, cookie=ck)
+                    replace.assert_called_once()
+                    assert s == 200 and "nepodařilo uložit" in body and saved.read_bytes() == before
+                    assert settings()[0][provider] == "foundry" and set(saved.parent.iterdir()) == before_files
+                    network.reset_mock()
+                    network.side_effect = [io.BytesIO(models), io.BytesIO(b'{"status":"completed"}')]
+                    assert req(route, form, cookie=ck)[0] == 303
+                    stored = env_file(saved)
+                    assert stored.get(secret) == key and stored.get(ep) == config[ep], "OpenAI musí zachovat uložený Foundry klíč a endpoint"
+                    assert stored == {ep: config[ep], secret: key, provider: "openai", openai_secret: openai_key,
+                                      "NAKUPY_MODEL": MODEL, "NAKUPY_OPENAI_MODELS": MODEL, "NAKUPY_FOUNDRY_MODELS": MODEL,
+                                      "NAKUPY_FOUNDRY_OK": stored["NAKUPY_FOUNDRY_OK"]}
+                    assert stored["NAKUPY_FOUNDRY_OK"] and stat.S_IMODE(saved.stat().st_mode) == 0o600
+                    calls = [p.args[0] for p in network.call_args_list]
+                    assert [(p.method, p.full_url) for p in calls] == [
+                        ("GET", OPENAI_BASE + "/models"), ("POST", OPENAI_BASE + "/responses")]
+                    assert all(p.get_header("Authorization") == "Bearer " + openai_key and not p.has_header("Api-key") for p in calls)
+                    assert json.loads(calls[-1].data)["max_output_tokens"] == 16
+                    body = req("/admin", cookie=ck)[2]
+                    assert '<form method="post" action="/admin/foundry#foundry" class="cteni-form" novalidate>' in body
+                    assert '<legend>Kdo čte doklady</legend>' in body
+                    assert 'name="NAKUPY_PROVIDER" value="openai" checked' in body
+                    assert f"<dt>Poskytovatel</dt><dd>OpenAI " in body and OPENAI_BASE + " (pevná)" in body
+                    assert "••••C3D4" in body and "••••A1B2" not in body
+                    assert re.findall(r'<input[^>]+name="([^"]+)"', body.split('class="cteni-openai">')[1].split('</div></div>')[0]) == [
+                        openai_secret]
+                    with patch.dict(PRICE, {"foundry": dict.fromkeys(("schvaleny-foundry", MODEL)),
+                                            "openai": dict.fromkeys(("schvaleny-openai", MODEL))}):
+                        saved.write_text(before.decode() + "NAKUPY_OPENAI_MODELS=schvaleny-openai,cizi-model\n",
+                                         encoding="utf-8")
+                        body = req("/admin", cookie=ck)[2]
+                        select = re.findall(r'<select name="NAKUPY_MODEL"[^>]*>(.*?)</select>', body, re.S)
+                        assert len(select) == 1 and re.findall(r'<option value="([^"]*)"', select[0]) == [MODEL, "schvaleny-openai"]
+                        saved.write_text("".join(f"{k}={v}\n" for k, v in stored.items()), encoding="utf-8")
+
+                    Path(DATA, "faktury", "credit.pdf").write_bytes(b"%PDF-1.4\n")
+                    with db() as c:
+                        credit_inv = c.execute("insert into invoices(user_id,file,mime,uploaded) values(?,'credit.pdf','application/pdf',?)",
+                                               (uid, now())).lastrowid
+                    network.reset_mock()
+                    network.side_effect = [urllib.error.HTTPError(OPENAI_BASE, 429, "", {}, io.BytesIO(credit))]
+                    process(credit_inv)
+                    network.assert_called_once()
+                    assert network.call_args.args[0].method == "POST"
+                    with db() as c:
+                        invoice = get_invoice(c, credit_inv)
+                        assert invoice["state"] == "error" and invoice["attempts"] == 1 and invoice["usd"] is None
+                    invoice_path = f"/faktura/{credit_inv}"
+                    assert "Čtení dokladů teď nejde, účet služby nemá kredit. Řekni správci." in req(invoice_path)[2]
+
+                    # Spustit pouze produkční startovní formát, nikdy main() ani jeho server.
+                    import ast
+                    source = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+                    startup = next(n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+                    start_log = next(n for n in startup.body if isinstance(n, ast.Expr) and "start verze" in ast.unparse(n))
+                    start_code = compile(ast.Module(body=[start_log], type_ignores=[]), __file__, "exec")
+                    both = f"<test>{key}/{openai_key}"
+                    network.reset_mock()
+                    with patch.dict(os.environ, {"NAKUPY_MODEL": both, "NAKUPY_FOUNDRY_OK": both}):
+                        exec(start_code, globals(), {"version": 1, "config": settings()[0]})
+                        with db() as c:
+                            c.execute("update invoices set state='pending', attempts=0 where id=?", (credit_inv,))
+                        process(credit_inv)
+                        err = count("select error from invoices where id=?", credit_inv)
+                        assert "není schválený" in err and not any(k in err for k in (key, openai_key))
+                        for path in ("/admin", "/admin/provoz", "/admin/o-aplikaci", "/health", invoice_path):
+                            s, h, body = req(path, cookie=ck)
+                            assert s == 200 and not any(k in body + str(h) for k in (key, openai_key)), path
+                        body = req("/admin/o-aplikaci", cookie=ck)[2]
+                        assert "Čtení dokladů · OpenAI (model &lt;test&gt;••••/••••)" in body
+                        with patch.dict(os.environ, {provider: "foundry"}):
+                            body = req("/admin/o-aplikaci", cookie=ck)[2]
+                            assert "Čtení dokladů · Azure AI Foundry (model &lt;test&gt;••••/••••)" in body
+                        network.assert_not_called()
+                    with db() as c:
+                        c.execute("delete from invoices where id=?", (credit_inv,))
+                    network.reset_mock()
+                    listing = io.BytesIO(deployed)
+                    listing.status = 200
+                    network.side_effect = [io.BytesIO(b"{}"), listing, io.BytesIO(b'{"status":"completed"}')]
+                    assert req(route, config | {provider: "foundry", secret: "", openai_secret: "ignorovat"}, cookie=ck)[0] == 303
+                    assert env_file(saved)[secret] == key
+                    assert env_file(saved)[provider] == "foundry" and env_file(saved)[openai_secret] == openai_key
+                    assert [p.args[0].method for p in network.call_args_list] == ["GET", "GET", "POST"]
+                    assert all(p.args[0].get_header("Api-key") == key for p in network.call_args_list)
+                    saved.unlink()
+                    Path(ENV_FILE).write_text(f"{openai_secret}={openai_key}\n", encoding="utf-8")
+                    listing = io.BytesIO(deployed)
+                    listing.status = 200
+                    network.side_effect = [io.BytesIO(b"{}"), listing, io.BytesIO(b'{"status":"completed"}')]
+                    assert req(route, config, cookie=ck)[0] == 303 and openai_secret not in env_file(saved)
+                    saved.unlink()
+                    Path(ENV_FILE).write_text(f"{ep}=https://dev.invalid\n{secret}=fake-dev-only\nNAKUPY_MODEL={MODEL}\n",
+                                              encoding="utf-8")
                 with patch.multiple(sys.modules[__name__], DATA=os.path.join(scratch, "race")):
                     init()
                     gate = threading.Barrier(2)
@@ -3783,7 +4108,9 @@ def selftest_http(person, item, inv):
                                       logged, re.M)) == 1
                 assert "krok klíč, model -, HTTP 401, error.code=Unauthorized, error.type=-" in logged
                 assert "krok model, model gpt-6.2-sol, HTTP 404, error.code=DeploymentNotFound, error.type=-" in logged
-                assert all(v not in logged for v in (key, rejected, "A1B2", "X9Y8", creds["pw"]))
+                assert "nastavení OpenAI:" in logged and f"host api.openai.com, model {MODEL}, nabídka {MODEL}" in logged
+                assert "start verze" in logged and "model <test>••••/••••" in logged
+                assert all(v not in logged for v in (key, openai_key, rejected, "A1B2", "C3D4", "X9Y8", creds["pw"]))
                 selftest_ops(req, base, ck, uid)
 
                 with db() as c:
@@ -3840,6 +4167,62 @@ def selftest_http(person, item, inv):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def selftest_about(req, cookie):
+    from unittest import TestCase
+    from unittest.mock import patch
+
+    path = "/admin/o-aplikaci"
+    status, headers, _ = req(path)
+    assert status == 303 and headers["Location"] == req("/admin/provoz")[1]["Location"] == "/prihlasit"
+
+    with tempfile.TemporaryDirectory() as root, patch.object(sys.modules[__name__], "HERE", root):
+        changelog, license_file = Path(root, "CHANGELOG.md"), Path(root, "LICENSE")
+        heading = f"## {VERSION} – 2026-12-01\n"
+        changelog.write_text(heading, encoding="utf-8")
+        license_file.write_text("MIT <autor & ostatní>", encoding="utf-8")
+        status, _, body = req(path, cookie=cookie)
+        assert status == 200 and f"<dt>Verze</dt><dd>{VERSION}" in body
+        assert "vydaná 1.\u00a012.\u00a02026" in body, "O aplikaci: chybí datum aktuální verze"
+        assert "MIT · svobodný software" in body and "<pre>MIT &lt;autor &amp; ostatní&gt;</pre>" in body
+        assert "<dt>Web</dt>" in body and "Osobní stránky" not in body
+        repo = "https://github.com/vitezslavs/nakupy"
+        for href in (repo, repo + "/issues", repo + f"/releases/tag/v{VERSION}", "https://vitezslavsnorich.cz"):
+            assert f'href="{href}" target="_blank" rel="noopener"' in body, href
+        assert f'<a href="{path}" aria-current="page">O aplikaci</a></nav>' in body
+        assert "Čtení dokladů · zatím nenastavené" in body
+        foundry_key = "synthetic-" + "x" * 24
+        with patch.dict(os.environ, {"AZURE_FOUNDRY_ENDPOINT": "https://foundry.invalid",
+                                     "AZURE_FOUNDRY_KEY": foundry_key, "NAKUPY_MODEL": f"<test>{foundry_key}"}):
+            body = req(path, cookie=cookie)[2]
+        assert "Azure AI Foundry (model &lt;test&gt;••••)" in body and foundry_key not in body
+
+        prefix = "## Nevydáno\n\n## 0.0.0 – 2024-01-02\n\n"
+        changelog.write_text(prefix + heading, encoding="utf-8")
+        assert "vydaná 1.\u00a012.\u00a02026" in req(path, cookie=cookie)[2]
+        changelog.write_text(prefix, encoding="utf-8")
+        assert "vydaná " not in req(path, cookie=cookie)[2]
+        changelog.unlink()
+        license_file.unlink()
+        with TestCase().assertNoLogs(log, "WARNING"):
+            status, _, body = req(path, cookie=cookie)
+        assert status == 200 and "vydaná " not in body and "<details>" not in body
+
+        real_read = Path.read_text
+        for file, absent in ((changelog, "vydaná "), (license_file, "<details>")):
+            file.write_text(heading if file == changelog else "MIT", encoding="utf-8")
+            for error in (OSError("sensitive path"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")):
+                def read_text(p, **kwargs):
+                    if p == file:
+                        raise error
+                    return real_read(p, **kwargs)
+
+                with patch.object(Path, "read_text", read_text), TestCase().assertLogs(log, "WARNING") as captured:
+                    status, _, body = req(path, cookie=cookie)
+                assert status == 200 and absent not in body
+                assert [(r.levelname, r.getMessage()) for r in captured.records] == [
+                    ("WARNING", f"o aplikaci: soubor {file.name} nejde přečíst ({type(error).__name__})")]
 
 
 def selftest_daily_limit(req, cookie, uid):
@@ -4174,35 +4557,98 @@ def selftest_llm_limits():
     from unittest.mock import patch
 
     endpoint = "https://foundry.example.invalid"
-    config = {"AZURE_FOUNDRY_ENDPOINT": endpoint, "AZURE_FOUNDRY_KEY": "fake"}
+    foundry_key = "".join(("synthetic", "-foundry-key"))
+    openai_key = "".join(("synthetic", "-openai-key"))
+    config = {"AZURE_FOUNDRY_ENDPOINT": endpoint + "/chat/completions", "AZURE_FOUNDRY_KEY": foundry_key,
+              "NAKUPY_OPENAI_KEY": openai_key}
+    body = {"input": "test"}
     with patch("urllib.request.build_opener") as build, patch("time.sleep") as sleep:
         network = build.return_value.open
-        for error, retry in (
-            (urllib.error.URLError(ssl.SSLError("handshake")), True),
-            (urllib.error.URLError(ConnectionRefusedError()), True),
-            (urllib.error.URLError(socket.gaierror()), True),
-            (urllib.error.URLError(ConnectionResetError()), False),
-            (urllib.error.HTTPError(endpoint, 429, "", {}, io.BytesIO(b"{}")), True),
-            (urllib.error.HTTPError(endpoint, 503, "", {}, io.BytesIO(b"{}")), False),
-        ):
-            network.reset_mock()
-            sleep.reset_mock()
-            network.side_effect = [error, io.BytesIO(b'{"ok":true}')]
-            if retry:
-                assert foundry("POST", "/responses", {"input": "test"}, config=config) == {"ok": True}
-                assert network.call_count == 2, repr(error)
-                sleep.assert_called_once_with(20)
-            else:
+        for service, base, current in (("Foundry", endpoint, config),
+                                       ("OpenAI", "https://api.openai.com/v1", config | {"NAKUPY_PROVIDER": "openai"})):
+            url = base + "/responses"
+            for error, expected in (
+                (urllib.error.URLError(ssl.SSLError("handshake")), None),
+                (urllib.error.URLError(ConnectionRefusedError()), None),
+                (urllib.error.URLError(socket.gaierror()), None),
+                (urllib.error.URLError(ConnectionResetError()), f"{service} se nepodařilo kontaktovat."),
+                (urllib.error.HTTPError(url, 429, "", {}, io.BytesIO(
+                    b'{"error":{"code":"rate_limit_exceeded","type":"rate_limit_exceeded"}}')), None),
+                (urllib.error.HTTPError(url, 429, "", {}, io.BytesIO(
+                    b'{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota"}}')),
+                 f"{service} HTTP 429: credit_balance_exhausted / insufficient_quota"),
+                (urllib.error.HTTPError(url, 503, "", {}, io.BytesIO(b"{}")), f"{service} HTTP 503: - / -"),
+            ):
+                network.reset_mock()
+                sleep.reset_mock()
+                network.side_effect = [error, io.BytesIO(b'{"ok":true}')]
                 try:
-                    foundry("POST", "/responses", {"input": "test"}, config=config)
-                    raise AssertionError(f"POST se nesmí opakovat: {error!r}")
-                except RuntimeError:
+                    result = foundry("POST", "/responses", body, config=current)
+                except RuntimeError as exc:
+                    assert str(exc) == expected
                     network.assert_called_once()
                     sleep.assert_not_called()
+                    if "insufficient_quota" in expected:
+                        assert invoice_error(f"LLM: {exc}") == (
+                            "Čtení dokladů teď nejde, účet služby nemá kredit. Řekni správci.")
+                else:
+                    assert expected is None and result == {"ok": True}
+                    assert network.call_count == 2, repr(error)
+                    sleep.assert_called_once_with(20)
+                for opened in network.call_args_list:
+                    (req,) = opened.args
+                    assert opened.kwargs == {"timeout": 120}
+                    assert req.full_url == url and req.get_method() == "POST" and json.loads(req.data) == body
+                    assert req.get_header("Content-type") == "application/json"
+                    if service == "OpenAI":
+                        assert req.get_header("Authorization") == f"Bearer {openai_key}" and not req.has_header("Api-key")
+                    else:
+                        assert req.get_header("Api-key") == foundry_key and not req.has_header("Authorization")
+                assert build.call_args.args[0].redirect_request() is None
+
+            network.reset_mock()
+            sleep.reset_mock()
+            network.side_effect = urllib.error.HTTPError(url, 429, "", {}, io.BytesIO(
+                b'{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota"}}'))
+            try:
+                foundry("POST", "/responses", body, config=current, verify=True)
+                raise AssertionError("ověření musí odmítnout účet bez kreditu")
+            except RuntimeError as exc:
+                assert exc.args == (429, "credit_balance_exhausted", "insufficient_quota")
+            network.assert_called_once()
+            assert network.call_args.kwargs == {"timeout": 30}
+            sleep.assert_not_called()
+        build.reset_mock()
+        try:
+            foundry("GET", "/models", config={"NAKUPY_PROVIDER": "openai"})
+            raise AssertionError("OpenAI bez klíče nesmí volat")
+        except RuntimeError as exc:
+            assert str(exc) == "Čtení dokladů není nastaveno."
+            assert invoice_error(f"LLM: {exc}") == invoice_error("LLM: Foundry není nastaveno.")
+        build.assert_not_called()
 
     module = sys.modules[__name__]
     with tempfile.TemporaryDirectory() as tmp, patch.object(module, "DATA", tmp), \
             patch.object(module, "ENV_FILE", ""), patch.dict(os.environ, {}, clear=True):
+        stored = Path(tmp, "foundry.env")
+        fallback = Path(tmp, "fallback.env")
+        fallback.write_text(f"NAKUPY_PROVIDER=foundry\nNAKUPY_OPENAI_KEY={openai_key}\nNAKUPY_OPENAI_MODELS=ignorovat\n")
+        stored.write_text(f"NAKUPY_PROVIDER=openai\nNAKUPY_OPENAI_MODELS={MODEL}\n")
+        with patch.object(module, "ENV_FILE", str(fallback)), \
+                patch.dict(os.environ, {"OPENAI_API_KEY": foundry_key, "NAKUPY_OPENAI_MODELS": "ignorovat"}):
+            effective, sources = settings()
+            assert effective["NAKUPY_PROVIDER"] == "openai" and sources["NAKUPY_PROVIDER"] == "gui"
+            assert effective["NAKUPY_OPENAI_KEY"] == openai_key and sources["NAKUPY_OPENAI_KEY"] == "dev"
+            assert effective["NAKUPY_OPENAI_MODELS"] == MODEL and "NAKUPY_OPENAI_MODELS" not in sources
+            with patch.dict(os.environ, {"NAKUPY_PROVIDER": "foundry", "NAKUPY_OPENAI_KEY": foundry_key}):
+                effective, sources = settings()
+                assert effective["NAKUPY_PROVIDER"] == "foundry" and sources["NAKUPY_PROVIDER"] == "env"
+                assert effective["NAKUPY_OPENAI_KEY"] == foundry_key and sources["NAKUPY_OPENAI_KEY"] == "env"
+            stored.unlink()
+            assert settings()[0]["NAKUPY_PROVIDER"] == "foundry"
+            assert not settings()[0]["NAKUPY_OPENAI_MODELS"]
+        with patch.dict(os.environ, {"OPENAI_API_KEY": openai_key}):
+            assert not settings()[0]["NAKUPY_OPENAI_KEY"]
         init()
         with db() as c:
             c.execute("insert into users(id,name) values(1,'Test')")
@@ -4246,6 +4692,17 @@ def selftest_llm_limits():
             assert daily_spend(c) == daily_limit() == 5
             c.execute("update invoices set state='pending', attempts=0, usd=0.25 where id=1")
         Path(tmp, "faktury", "f").write_bytes(b"fixture")
+        with patch.dict(os.environ, {"NAKUPY_PROVIDER": "xyz"}), \
+                patch.object(module, "foundry", side_effect=AssertionError("neznámý poskytovatel nesmí volat")) as paid, \
+                patch.object(log, "exception"), patch.object(log, "warning") as warn:
+            process(1)
+            paid.assert_not_called()
+            warn.assert_called_once()
+            with db() as c:
+                v = get_invoice(c, 1)
+                assert v["state"] == "error" and v["attempts"] == 1 and v["usd"] == 0.25
+                assert v["error"] == "LLM: Neznámý poskytovatel čtení xyz."
+                c.execute("update invoices set state='pending', attempts=0 where id=1")
         model = "gpt-6-luna"
         with patch.dict(os.environ, {"NAKUPY_MODEL": model}), \
                 patch.object(module, "foundry", return_value=response) as paid, patch.object(log, "warning") as warn:
@@ -4289,32 +4746,41 @@ def selftest_call():
              "input_tokens_details": {"cached_tokens": 2_000, "cache_write_tokens": 3_000}}
     priced = dict(completed, output=[message, search, search, search], usage=usage)
     sample = dict(priced, tool_usage={"web_search": {"num_requests": 6}})
-    args = ([], 6, {}, "doklad", "gpt-6.2-sol", 1)
+    content = [{"type": "input_text", "text": "Test dokladu"}]
+    fmt = {"type": "object", "properties": {}, "additionalProperties": False}
+    args = (content, 6, fmt, "doklad", MODEL, 1)
+    body = {"model": MODEL, "input": [{"role": "user", "content": content}], "background": True,
+            "tools": [{"type": "web_search"}], "max_tool_calls": 6, "reasoning": {"effort": "low"},
+            "text": {"format": {"type": "json_schema", "name": "doklad", "strict": True, "schema": fmt}}}
 
-    def run(responses, cost, posts, waits=(), error=None):
+    def run(responses, cost, posts, waits=(), error=None, provider="foundry"):
         with db() as c:
             c.execute("update invoices set usd=null where id=1")
-        with patch.object(module, "foundry", side_effect=responses) as paid, patch("time.sleep") as sleep, \
+        with patch.dict(os.environ, {"NAKUPY_PROVIDER": provider}), \
+                patch.object(module, "foundry", side_effect=responses) as paid, patch("time.sleep") as sleep, \
                 patch.object(log, "info") as info, patch.object(log, "warning") as warn:
             try:
                 result, usd = call(*args)
             except (RuntimeError, ValueError) as exc:
                 assert error and error in str(exc) and "synteticky-obsah" not in str(exc), exc
             else:
-                assert not error and result == {} and math.isclose(usd, cost, abs_tol=1e-9)
-            calls = [c.args for c in paid.call_args_list if c.args[0] == "POST"]
-            assert len(calls) == posts and all(c == calls[0] for c in calls)
+                assert not error and result == {}
+                assert math.isclose(usd, cost, abs_tol=1e-9), f"{provider}: vrácená cena {usd} != {cost}"
+            calls = [c for c in paid.call_args_list if c.args[0] == "POST"]
+            assert len(calls) == posts and all(c.args == ("POST", "/responses", body) for c in calls)
+            assert all(c.kwargs["config"]["NAKUPY_PROVIDER"] == provider for c in paid.call_args_list)
             assert [c.args[0] for c in sleep.call_args_list] == list(waits)
             assert info.call_count == posts
             assert warn.call_count == waits.count(30)
         with db() as c:
-            assert math.isclose(get_invoice(c, 1)["usd"], cost, abs_tol=1e-9)
+            usd = get_invoice(c, 1)["usd"]
+            assert math.isclose(usd, cost, abs_tol=1e-9), f"{provider}: invoices.usd {usd} != {cost}"
             c.execute("update invoices set usd=null where id=1")
         return info, warn
 
     info, _ = run([sample], 0.0697, 1)
     fmt, *values = info.call_args.args
-    assert fmt % tuple(values) == ("LLM doklad gpt-6.2-sol: 10000 vstupních (2000 z cache, 3000 zápis) "
+    assert fmt % tuple(values) == ("LLM doklad foundry/gpt-6.2-sol: 10000 vstupních (2000 z cache, 3000 zápis) "
                                    "a 1000 výstupních tokenů, 6 dotazů hledání, $0.069700000")
     run([dict(priced, tool_usage={"web_search": {"num_requests": 0}})], 0.0277, 1)
     run([priced], 0.0487, 1)
@@ -4328,6 +4794,14 @@ def selftest_call():
         run([failed, failed], 0.1394, 2, (30,), error=f"failed: {code}")
     rejected = dict(sample, status="failed", error={"code": "invalid_request", "message": "synteticky-obsah"})
     run([rejected], 0.0697, 1, error="failed: invalid_request")
+
+    two_requests = dict(sample, tool_usage={"web_search": {"num_requests": 2}})
+    without_write = dict(usage, input_tokens_details={"cached_tokens": 2_000})
+    with patch.object(module, "PRICE", {"foundry": {MODEL: (1, 2, 3, 4)}, "openai": {MODEL: (4, 3, 2, 1)}}):
+        run([two_requests], 0.022 + 2 * 0.007, 1, provider="foundry")
+        info, _ = run([two_requests], 0.033 + 2 * 0.010, 1, provider="openai")
+        assert info.call_args.args[1:4] == ("doklad", "openai", MODEL)
+        run([dict(two_requests, usage=without_write)], 0.039 + 2 * 0.010, 1, provider="openai")
 
 
 def selftest_image_search():
@@ -4544,7 +5018,9 @@ def main():
     with db() as c:
         version = c.execute("pragma user_version").fetchone()[0]
         stuck = [r[0] for r in c.execute("select id from invoices where state='pending'")]
-    log.info("start verze %s, schéma %d, :%s, data %s, model %s", VERSION, version, PORT, DATA, settings()[0]["NAKUPY_MODEL"])
+    config, _ = settings()
+    log.info("start verze %s, schéma %d, :%s, data %s, model %s", VERSION, version, PORT, redact_keys(DATA, config),
+             redact_keys(config["NAKUPY_MODEL"], config))
     for iid in stuck:  # restart uprostřed zpracování → pokračuj
         log.info("faktura %s: navazuji po restartu", iid)
         bg(process, iid)

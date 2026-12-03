@@ -49,7 +49,7 @@ if not first:
         pw = file.readline().strip()
     email = options.args[1]
 PAGES = os.environ.get("PAGES", "index=/ konci=/?z=konci vec=/vec/3 doklady=/faktury faktura=/faktura/1 vec-udalosti=/vec/3?otevrit=reklamace#udalost-reklamace vyrazene=/?stav=vyrazene reklamace=/vec/3/reklamace").split()
-ADMIN = os.environ.get("ADMIN", "ucet=/ucet admin=/admin provoz=/admin/provoz vec-spravce=/vec/3").split()
+ADMIN = os.environ.get("ADMIN", "ucet=/ucet admin=/admin provoz=/admin/provoz o-aplikaci=/admin/o-aplikaci vec-spravce=/vec/3").split()
 
 SAMPLE = """
 index=/ konci=/?z=konci vyrazene=/?stav=vyrazene hledani=/?q=projektor nic=/?q=nenajdes
@@ -124,10 +124,10 @@ MEASURE = r"""({admin, width}) => {
     const units = 'Kč|EUR|USD|%|GB|MB|px|ks|věcí|věci|věc|dokladu|dokladů|doklady|doklad|dnů|dní|dny|den|měsíců|měsíce|měsíc|let|roky|rok|minuty|minut|minuta';
     const tokens = new RegExp(`(?<![\\p{L}\\d])(?:\\d{1,2}\\.${space}*\\d{1,2}\\.${space}*\\d{4}|(?:\\d+–\\u2060?)?${number}${space}+(?:${units}))(?![\\p{L}\\d])`, 'giu');
     for (const e of all) for (const n of textNodes(e)) {
-        const clip = e.closest('.uctenka-radek > span:first-child, .visacka h3, .zalozky, .log');
+        const clip = e.closest('.uctenka-radek > span:first-child, .visacka h3, .zalozky, .log, .o-aplikaci pre');
         for (const r of textRects(n)) {
             const c = clip && getComputedStyle(clip).overflowX !== 'visible' && bounds.get(clip);
-            // Ellipsized receipt names, two-line card titles and tab/log scrollers only paint inside their clip.
+            // Ellipsized names, two-line titles and tab/log/license scrollers only paint inside their clip.
             const visible = c ? {left: Math.max(c.left, r.left), right: Math.min(c.right, r.right),
                                  top: Math.max(c.top, r.top), bottom: Math.min(c.bottom, r.bottom)} : r;
             if (visible.right > visible.left && visible.bottom > visible.top) text.push({e, n, r: visible});
@@ -427,7 +427,7 @@ LAYOUT = r"""({width, menuPaths}) => {
             add('tichy-align', `Δ L ${px(offset)} — ${label(e)} v ${label(group)}`);
     }
 
-    if (['/admin', '/admin/provoz', '/ucet'].includes(location.pathname)) {
+    if (['/admin', '/admin/provoz', '/ucet', '/admin/o-aplikaci'].includes(location.pathname)) {
         const column = main.querySelector('.sprava-obsah') || main;
         const colWidth = content(column).width;
         if (colWidth >= 760) {
@@ -449,7 +449,7 @@ LAYOUT = r"""({width, menuPaths}) => {
             const paths = links.map(a => a.origin === location.origin ? a.pathname + a.search + a.hash : a.href);
             if (menu.querySelectorAll('a').length !== menuPaths.length || links.length !== menuPaths.length ||
                 menuPaths.some(path => !paths.includes(path)))
-                add('menu', `Očekáváno šest viditelných odkazů na ${menuPaths.join(', ')} — nalezeno ${paths.join(', ')}`);
+                add('menu', `Očekáváno ${menuPaths.length} viditelných odkazů na ${menuPaths.join(', ')} — nalezeno ${paths.join(', ')}`);
             if (width < 1024) {
                 if (['sticky', 'fixed'].includes(css(menu).position))
                     add('menu', `Menu je pod 1024 px ${css(menu).position}.`);
@@ -471,7 +471,8 @@ LAYOUT = r"""({width, menuPaths}) => {
     return findings;
 }"""
 
-MENU_PATHS = ("/admin#aktualizace", "/admin#foundry", "/admin#osoby", "/admin#kategorie", "/admin/provoz", "/ucet")
+MENU_PATHS = ("/admin#aktualizace", "/admin#foundry", "/admin#osoby", "/admin#kategorie", "/admin/provoz", "/ucet",
+              "/admin/o-aplikaci")
 
 bad = []
 findings = []
@@ -576,6 +577,7 @@ with sync_playwright() as p:
             "faktura": '.uctenka-radek a', "faktura-dup": '.uctenka .razitko',
             "faktura-cte": '.uctenka .razitko', "faktura-chyba": '.uctenka .razitko',
             "admin": 'form[action^="/admin/uzivatel/"] input[name="name"]',
+            "o-aplikaci": '.fakta a[href^="https://github.com/vitezslavs/nakupy"]',
             "foundry": '#foundry', "provoz": 'main h1', "prvni-spusteni": '.cedulka',
             "prihlaseni": '.cedulka input[name=email]',
         }
@@ -686,8 +688,8 @@ with sync_playwright() as p:
                 continue
             bad.append(f"{w} přihlášení správce selhalo ({pg.url})")
         admin = True
-        admin_pages = ("ucet=/ucet admin=/admin admin-details=/admin provoz=/admin/provoz vec-spravce=/vec/3 "
-                       "faktura-spravce=/faktura/1 faktura-chyba-spravce=/faktura/4").split() if options.sample else ADMIN
+        admin_pages = ("ucet=/ucet admin=/admin admin-details=/admin provoz=/admin/provoz o-aplikaci=/admin/o-aplikaci "
+                       "vec-spravce=/vec/3 faktura-spravce=/faktura/1 faktura-chyba-spravce=/faktura/4").split() if options.sample else ADMIN
         for item in [*admin_pages, "foundry=/admin#foundry"]:
             shoot(item)
         if options.sample and options.update_offer:

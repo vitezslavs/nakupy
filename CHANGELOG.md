@@ -2,6 +2,12 @@
 
 ## Nevydáno
 
+## 1.5.0 – 2026-12-03
+
+- Doklady může místo Azure AI Foundry číst OpenAI. Přepíná se ve Správě → Čtení dokladů, u OpenAI stačí klíč.
+- Čte vždy jen jeden poskytovatel; klíč toho druhého zůstane uložený.
+- Ve Správě přibyla stránka O aplikaci: verze, licence, odkaz na zdrojový kód a na web autora.
+
 ## 1.4.5 – 2026-12-01
 
 - Ve Správě se volí jen jeden model, který čte doklady i hledá fotky. Nabízí se jen schválený model, který je ve službě Azure AI Foundry opravdu nasazený.

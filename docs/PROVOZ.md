@@ -1,6 +1,6 @@
 # Provoz Nákupů
 
-Instalace a první spuštění jsou v [README](../README.md). Aplikaci zpřístupni jen v důvěryhodné LAN nebo VPN: kdokoli s přístupem k webu vidí doklady a může je upravovat. Při čtení se doklady odesílají do Azure AI Foundry.
+Instalace a první spuštění jsou v [README](../README.md). Aplikaci zpřístupni jen v důvěryhodné LAN nebo VPN: kdokoli s přístupem k webu vidí doklady a může je upravovat. Při čtení se doklady odesílají zvolenému poskytovateli (Azure AI Foundry nebo OpenAI). OpenAI ukládá odpovědi zpracované na pozadí podle svých pravidel.
 
 ## Přechod do provozu
 
@@ -49,7 +49,7 @@ Po úspěchu nastav `strana=zdroj` a spusť následující blok. Na cíli tentý
 )
 ```
 
-Bezpečným kanálem přenes `nakupy.db`, `soubory.tar` a `zdroj.txt` do soukromého adresáře na cíli. Ze zdroje nečti ani nekopíruj `foundry.env`, `.env` ani klíč Foundry; cíl si nastaví vlastní klíč podle [Rychlého startu](../README.md#rychlý-start-v-dockeru). S vypnutou cílovou službou nastav `zaloha` na **absolutní cestu** k přenesené záloze a obnov data; pokud `./data` už existuje, nejdřív ji odlož pod volný název.
+Bezpečným kanálem přenes `nakupy.db`, `soubory.tar` a `zdroj.txt` do soukromého adresáře na cíli. Ze zdroje nečti ani nekopíruj `foundry.env`, `.env` ani klíče žádného z obou poskytovatelů; cíl si nastaví vlastní klíč podle [Rychlého startu](../README.md#rychlý-start-v-dockeru). S vypnutou cílovou službou nastav `zaloha` na **absolutní cestu** k přenesené záloze a obnov data; pokud `./data` už existuje, nejdřív ji odlož pod volný název.
 
 ```bash
 (
@@ -75,7 +75,7 @@ Na hostiteli nebo z monitoru, který dosáhne na zvolený port, použij napřík
 curl -fsS --max-time 5 http://192.0.2.10:8098/health | grep -q '"status": "ok"'
 ```
 
-Nula znamená `ok`; nenula znamená nedostupnost, `fail` nebo i `warn`, přestože `warn` má HTTP 200. Bez klíče Foundry je `warn` očekávaný. Upozornění nastav až po několika po sobě jdoucích neúspěších a příčinu rozliš podle [Zdraví a logů](#zdraví-a-logy).
+Nula znamená `ok`; nenula znamená nedostupnost, `fail` nebo i `warn`, přestože `warn` má HTTP 200. Bez nastaveného čtení dokladů je `warn` očekávaný. Upozornění nastav až po několika po sobě jdoucích neúspěších a příčinu rozliš podle [Zdraví a logů](#zdraví-a-logy).
 
 ### Pravidelná záloha
 
@@ -95,17 +95,19 @@ Zastav zápisy a odstav novou instanci. Pokud mezitím nepřijala nové doklady 
 | `NAKUPY_PORT` | `8098` | Port procesu. V dodaném kontejneru jej neměň: mapování i kontrola zdraví očekávají `8098`. |
 | `NAKUPY_HOST_PORT` | `8098` | Port na hostiteli pro Docker Compose; při kolizi jej změň v `.env`. |
 | `NAKUPY_PROXY` | prázdné | Žádná důvěryhodná proxy, IP z TCP spojení. Jinak jedna IP proxy, viz níže. |
-| `FOUNDRY_ENV_FILE` | prázdné (doplňkový soubor se nečte); obraz používá `/dev/null` | Volitelná cesta k doplňkovému souboru s konfigurací Foundry. |
+| `FOUNDRY_ENV_FILE` | prázdné (doplňkový soubor se nečte); obraz používá `/dev/null` | Volitelná cesta k doplňkovému souboru s konfigurací čtení dokladů. |
+| `NAKUPY_PROVIDER` | `foundry` | Aktivní poskytovatel: `foundry` nebo `openai`. Jiná hodnota čtení zastaví. |
 | `AZURE_FOUNDRY_ENDPOINT` | prázdné | HTTPS endpoint Azure AI Foundry. |
 | `AZURE_FOUNDRY_KEY` | prázdné | Klíč k endpointu. Nezapisuj jej do Gitu ani do hlášení chyb. |
+| `NAKUPY_OPENAI_KEY` | prázdné | Klíč pro OpenAI; `OPENAI_API_KEY` aplikace nepoužívá. Adresa je pevná: `https://api.openai.com/v1`. Nezapisuj klíč do Gitu ani do hlášení chyb. |
 | `NAKUPY_MODEL` | `gpt-6.2-sol` | Čtení dokladů i hledání fotek; jen schválený model (dnes `gpt-6.2-sol`). |
 | `NAKUPY_DAILY_USD` | hodnota ze Správy (`strop.txt`), jinak `5` | Denní strop odhadovaných nákladů v USD (0–100). Je-li proměnná nastavena, má přednost a strop ve Správě nelze měnit. `0` blokuje placená volání. |
-| `NAKUPY_FOUNDRY_OK` | prázdné | Interní údaj o čase ověření; zapisuje jej Správa, nenastavuj jej ručně. |
+| `NAKUPY_FOUNDRY_OK` | prázdné | Interní údaj o čase posledního úspěšného ověření aktivního poskytovatele; zapisuje jej Správa, nenastavuj jej ručně. |
 | `PYTHONUNBUFFERED` | `1` v obrazu | Nastavení Pythonu pro okamžitý zápis na výstup kontejneru. |
 
-Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](../.env.example). Pro každou hodnotu Foundry platí pořadí **neprázdná proměnná prostředí → `foundry.env` v datové složce → soubor z `FOUNDRY_ENV_FILE` → výchozí hodnota**. Je-li některá hodnota Foundry z prostředí, formulář nelze použít ke změně nastavení. Nastavení uložené ve Správě je v `foundry.env` s právy `0600` a projeví se bez restartu.
+Compose volitelně předává `.env` do kontejneru; vzor je v [`.env.example`](../.env.example). Pro poskytovatele, adresu Foundry, klíče, model a čas ověření platí pořadí **neprázdná proměnná prostředí → `foundry.env` v datové složce → soubor z `FOUNDRY_ENV_FILE` → výchozí hodnota**. Je-li některá z těchto hodnot z prostředí, formulář nelze použít ke změně nastavení. Nastavení uložené ve Správě je v `foundry.env` s právy `0600` a projeví se bez restartu.
 
-Správa nabízí schválené modely nasazené ve Foundry pod stejným názvem. Nabídku načte při „Ověřit a uložit“; bez uložené nabídky zobrazí schválené modely a nasazení zvoleného modelu potvrdí ověřovacím voláním.
+Správa zobrazuje jeden výběr modelu se sjednocenou uloženou nabídkou obou poskytovatelů; bez uložené nabídky zobrazí schválené modely. Při „Ověřit a uložit“ načte nabídku jen pro zvoleného poskytovatele a model ověří krátkým placeným voláním, pokud to dovolí denní strop. Čte vždy jen jeden poskytovatel, bez automatického přepnutí; klíč druhého, který už je uložený v `foundry.env`, zůstane uložený.
 
 ### Reverzní proxy
 
@@ -143,7 +145,7 @@ Očekávej HTTP 401. Na hostiteli ukáže `docker compose -f docker-compose.yml 
 
 ## Záloha a obnova
 
-V Compose je `./data` připojeno jako `/data`. Zálohuj celou složku: `nakupy.db` (SQLite v režimu WAL), `faktury/` (originály), `img/` (fotky), `app.log` včetně rotací, případný `foundry.env` (obsahuje klíč) a `strop.txt`, pokud byl denní strop uložen ve Správě. Chraň zálohu jako samotné doklady a klíč; případné `.env` mimo `data/` zálohuj odděleně a také zabezpeč.
+V Compose je `./data` připojeno jako `/data`. Zálohuj celou složku: `nakupy.db` (SQLite v režimu WAL), `faktury/` (originály), `img/` (fotky), `app.log` včetně rotací, případný `foundry.env` (může obsahovat klíče obou poskytovatelů) a `strop.txt`, pokud byl denní strop uložen ve Správě. Chraň zálohu jako samotné doklady a klíče; případné `.env` mimo `data/` zálohuj odděleně a také zabezpeč.
 
 Živou SQLite databázi nekopíruj jako obyčejný soubor. Použij `sqlite3 .backup`, bez přenášení živých souborů `-wal` a `-shm`. Pro konzistentní zálohu databáze **i** souborů zastav na dobu pořízení zálohy zápisy do obou: nech doběhnout rozpracované doklady, zajisti, že nepřicházejí další, a zastav službu (`docker compose stop`). Příklad z kořene projektu se zálohou v novém soukromém adresáři (vyžaduje `sqlite3` na hostiteli; příkazy se `sudo` jsou kvůli právům na data):
 
@@ -168,12 +170,12 @@ Migrační záloha neobsahuje originály dokladů ani fotky a nenahrazuje pravid
 `GET /health` nevyžaduje přihlášení a vrací JSON bez ukládání do mezipaměti:
 
 - `status`: `ok` (HTTP 200), `warn` (HTTP 200) nebo `fail` (HTTP 503).
-- `checks`: booleany `db` (lze zahájit zápis do SQLite), `dirs` (lze zapisovat do `faktury/` i `img/`), `foundry` (neprázdný endpoint a klíč), `disk` (nejméně 1 GB volného místa v datovém úložišti).
+- `checks`: booleany `db` (lze zahájit zápis do SQLite), `dirs` (lze zapisovat do `faktury/` i `img/`), `foundry`, `disk` (nejméně 1 GB volného místa v datovém úložišti).
 - `pending`: počet dokladů ve stavu `pending` (0, pokud se počet nepodaří přečíst); `since`: čas startu procesu v ISO 8601.
 - `version`: běžící verze aplikace. Startovní log uvádí verzi aplikace i číslo schématu.
 - `updating`: `true`, pokud právě běží aktualizace, jinak `false`; bez `NAKUPY_CODE` je vždy `false`.
 
-Pokud neprojde `db` nebo `dirs`, výsledek je `fail`. Pokud neprojde jen `foundry` nebo `disk` (nebo obojí), je to `warn`. Kontrola nevolá Foundry ani nečte log; `foundry: true` neříká, zda klíč nebo model opravdu funguje.
+`checks.foundry` si kvůli kompatibilitě ponechává název a znamená, že aktivní poskytovatel má vyplněné potřebné údaje (Foundry adresu a klíč, OpenAI jen klíč). Pokud neprojde `db` nebo `dirs`, výsledek je `fail`. Pokud neprojde jen `foundry` nebo `disk` (nebo obojí), je to `warn`. Kontrola nevolá poskytovatele ani nečte log; `foundry: true` neříká, zda klíč nebo model opravdu funguje.
 
 **Správa → Provoz** ukazuje stav dokladů, věci bez fotky, odhad nákladů a log s filtrem a stažením. Podrobnosti jsou v `data/app.log` (`/data/app.log` v kontejneru; rotace po 5 MB s pěti staršími soubory). `docker compose logs nakupy` ukazuje výstup kontejneru (samostatná rotace, tři soubory po 5 MB). Kód chyby ze stránky 500 odpovídá `X-Request-Id` a identifikátoru v logu. Logy mohou obsahovat IP a názvy dokladů; nesdílej je bez očištění.
 
@@ -181,9 +183,9 @@ Pokud neprojde `db` nebo `dirs`, výsledek je `fail`. Pokud neprojde jen `foundr
 
 Po třech pokusech o čtení už opakovaný start nepřečte rozpracovaný doklad počtvrté. **Přečíst znovu** nebo **Zkusit znovu** počítadlo vynuluje, neobchází ale denní strop.
 
-Řádek **LLM dnes** sčítá známé odhadované ceny čtení i hledání fotek podle místního dne nahrání dokladu. Odhad zahrnuje běžné vstupní tokeny, čtení z cache, zápis do cache, výstupní tokeny a jednotlivé dotazy webového hledání (odhad 7 USD za 1 000 dotazů).
+Řádek **LLM dnes** sčítá známé odhadované ceny čtení i hledání fotek podle místního dne nahrání dokladu. Odhad vychází z ceníku použitého poskytovatele a zahrnuje běžné vstupní tokeny, čtení z cache, zápis do cache, výstupní tokeny a jednotlivé dotazy webového hledání (7 USD za 1 000 dotazů u Foundry, 10 USD u OpenAI).
 
-V **Správě → Čtení dokladů** lze uložit denní strop i s desetinnou čárkou; změna platí bez restartu. Neplatný `strop.txt` (nebo nadřazená proměnná) placená volání nepovolí. Po dosažení stropu skončí další čtení chybou a placené hledání fotky i ověření modelu se přeskočí. Jde o brzdu před dalším voláním, ne o fakturační limit Azure: poslední volání může hranici překročit, starší doklady se do dnešního součtu nepočítají a ověřovací volání nemají vlastní doklad v evidenci.
+V **Správě → Čtení dokladů** lze uložit denní strop společný pro oba poskytovatele i s desetinnou čárkou; změna platí bez restartu. Neplatný `strop.txt` (nebo nadřazená proměnná) placená volání nepovolí. Po dosažení stropu skončí další čtení chybou a placené hledání fotky i ověření modelu se přeskočí. Jde o brzdu před dalším voláním, ne o fakturační limit poskytovatele: poslední volání může hranici překročit, starší doklady se do dnešního součtu nepočítají a ověřovací volání nemají vlastní doklad v evidenci.
 
 ## Obnova hesla správce
 
@@ -230,14 +232,14 @@ git pull --ff-only
 docker compose up -d --build
 ```
 
-Ověř `/health`, úvodní stránku a log. Při běžném startu aplikace znovu spustí zpracování rozpracovaných dokladů; s nastaveným Foundry to může znamenat další placené volání. Bez Dockeru je aktualizace ruční přes Git a následný restart služby.
+Ověř `/health`, úvodní stránku a log. Při běžném startu aplikace znovu spustí zpracování rozpracovaných dokladů; s nastaveným poskytovatelem čtení to může znamenat další placené volání. Bez Dockeru je aktualizace ruční přes Git a následný restart služby.
 
 ## Řešení potíží
 
 | Příznak | Co zkontrolovat |
 |---|---|
-| Klíč nesedí nebo Foundry není nastavené | Zkontroluj endpoint a klíč ze stejného prostředku Azure. Při HTTP 401 ověř, zda stará hodnota z prostředí nemá přednost před Správou. |
-| Model není nasazený | Při HTTP 404 ve fázi ověření modelu zkontroluj, zda je vybraný model nasazený na daném endpointu pod očekávaným názvem. |
-| Limit Foundry (`429`, `rate_limit_exceeded`) | Ověř kvótu a vytížení nasazení. Aplikace některé chyby opakuje sama; po odeznění limitu lze neúspěšný doklad zkusit přečíst znovu. |
+| Klíč nesedí nebo čtení není nastavené (např. HTTP 401) | U Foundry zkontroluj endpoint a klíč ze stejného prostředku Azure, u OpenAI zkopíruj klíč z `platform.openai.com`. U obou ověř, zda hodnota z prostředí nemá přednost před Správou. |
+| Model není dostupný (např. HTTP 404 při ověření) | U Foundry ověř nasazení modelu pod očekávaným názvem na daném endpointu; u OpenAI ověř, že účet vybraný model nabízí. |
+| Limit služby (HTTP 429) | U Foundry ověř kvótu a vytížení nasazení, u OpenAI kvótu účtu a kredit. Při `insufficient_quota` aplikace volání neopakuje; u OpenAI dobij kredit na `platform.openai.com`. Běžný limit rychlosti aplikace může zkusit znovu sama. |
 | Dochází místo | Ověř volné místo na svazku s daty (`df -h ./data`). Při méně než 1 GB hlásí `/health` varování. Uvolni místo bez mazání originálů a DB. |
 | `/health` vrací HTTP 503 | Podle `checks.db` a `checks.dirs` prověř připojení složky, práva uživatele kontejneru, existenci `faktury/` a `img/` nebo dočasný zámek SQLite; důvod hledej v logu. |

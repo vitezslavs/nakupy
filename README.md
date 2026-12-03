@@ -25,13 +25,13 @@ sudo install -d -m 0700 -o 1000 ./data
 docker compose up -d --build
 ```
 
-Kontejner zapisuje do `./data` jako uživatel s UID 1000. Pro první spuštění nepotřebuješ `.env` ani klíč k Foundry. Compose ve výchozím stavu zveřejní port `8098` na všech rozhraních hostitele; **ještě před spuštěním** omez přístup firewallem na důvěryhodnou LAN/VPN. Pokud je port obsazený, nastav `NAKUPY_HOST_PORT` v `.env` a použij nový port i v prohlížeči.
+Kontejner zapisuje do `./data` jako uživatel s UID 1000. Pro první spuštění nepotřebuješ `.env` ani klíč k žádnému poskytovateli. Compose ve výchozím stavu zveřejní port `8098` na všech rozhraních hostitele; **ještě před spuštěním** omez přístup firewallem na důvěryhodnou LAN/VPN. Pokud je port obsazený, nastav `NAKUPY_HOST_PORT` v `.env` a použij nový port i v prohlížeči.
 
 Pro běžný provoz doporučujeme publikovat port jen na LAN IP hostitele podle návodu [Přechod do provozu](docs/PROVOZ.md#přechod-do-provozu).
 
 1. Na hostiteli otevři [http://localhost:8098](http://localhost:8098). Na stránce **První spuštění** založ správce (jméno, e-mail a heslo). První účet může vytvořit kdokoli, kdo má k nové instalaci síťový přístup.
-2. Otevři **Správa → Čtení dokladů**. Až budeš chtít číst doklady, potřebuješ prostředek Azure AI Foundry, HTTPS endpoint, klíč a nasazené modely pro čtení dokladů a hledání fotek (lze použít stejný model). Použitá nasazení musí podporovat Responses API a webové vyhledávání (`web_search`); čtecí model musí také přijmout PDF nebo obrázek a vrátit strukturovaná data.
-3. Vyplň endpoint, klíč a modely a klikni na **Ověřit a uložit**. Ověření provede krátké **placené volání** na každý různý zvolený model. Pro vyzkoušení instalace bez klíče a nákladů nech formulář prázdný a nic nenahrávej. Při čtení se doklady odesílají do Foundry.
+2. Otevři **Správa → Čtení dokladů** a vyber, kdo bude doklady číst. Pro **Azure AI Foundry** potřebuješ HTTPS adresu služby, klíč a nasazený schválený model. Pro **OpenAI** stačí klíč k účtu, který schválený model nabízí; adresa je pevná. Jeden model (`gpt-6.2-sol`) čte doklady i hledá fotky.
+3. Vyplň údaje vybraného poskytovatele, zvol model a klikni na **Ověřit a uložit**. Ověření modelu provede krátké **placené volání**. Pro vyzkoušení instalace bez klíče a nákladů nech formulář prázdný a nic nenahrávej. Při čtení se doklady odesílají jen zvolenému poskytovateli.
 4. V přehledu **Věci** vyber, kdo doklad nahrává, a vlož fakturu nebo fotku účtenky. Zpracování běží na pozadí.
 
 Od verze 1.4.0 může správce v Dockeru použít **Správa → Aktualizace** a případně vrátit předchozí kód. Přechod z 1.3.0 a změny samotného obrazu vyžadují [nové sestavení](docs/PROVOZ.md#aktualizace).

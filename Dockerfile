@@ -1,6 +1,7 @@
 FROM python:3.13-slim
 WORKDIR /app
 COPY app.py .
+COPY CHANGELOG.md LICENSE ./
 COPY docs/design/nakupy.css docs/design/fonts.css docs/design/logo.svg docs/design/favicon.svg docs/design/
 COPY docs/design/fonts docs/design/fonts
 ENV NAKUPY_DATA=/data PYTHONUNBUFFERED=1 FOUNDRY_ENV_FILE=/dev/null
