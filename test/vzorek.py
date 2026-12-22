@@ -73,16 +73,18 @@ def main():
         db.execute("insert into categories(id, name) values(101, ?)",
                    ("Modelářství, papírové stavebnice a sběratelské doplňky",))
         electronics = db.execute("select id from categories where name='Elektronika'").fetchone()[0]
+        toiletries = db.execute("select id from categories where name='Drogerie a kosmetika'").fetchone()[0]
 
         # id, osoba, typ souboru, stav, měna, číslo (1 a 2 tvoří PDF/foto duplicitu), součet
         invoices = [
             (1, 1, "pdf", "ok", "CZK", "VZ-001", 124990),
             (2, 2, "png", "ok", "CZK", "VZ-001", 124990),
-            (3, 3, "pdf", "ok", "EUR", "VZ-003", 219.90),
+            (3, 3, "pdf", "ok", "EUR", "VZ-003", 419.80),
             (4, 4, "png", "error", "CZK", None, None),
             (5, 5, "pdf", "pending", "CZK", None, None),
             (6, 4, "png", "ok", "CZK", "VZ-006", 1125000.26),
             (7, 5, "pdf", "ok", "CZK", "VZ-007", 0),
+            (8, 3, "pdf", "ok", "CZK", "VZ-008", 2690),
         ]
         if args.bez_fronty:
             invoices = [row for row in invoices if row[0] != 5]
@@ -117,6 +119,10 @@ def main():
             (8, 6, 4, "NezalomitelnyTestovaciNazevPapirKuKartonu" * 3, 1125000.26, 699, 101),
             (9, 7, 5, "Zkušební model pro opravu", 0, 699, electronics),
             (10, 2, 2, "Duplicitní projektor", None, None, electronics),
+            (11, 3, 3, "Papírové pleny pro figurky", 199.90, None, toiletries),
+            (12, 8, 3, "Papírové pleny pro figurky, velké balení po sto kusech", 1200, None, toiletries),
+            (13, 8, 3, "Zkušební chytrá zásuvka", 290, 699, electronics),
+            (14, 8, 3, "NezalomitelnyTestovaciNazevPapirKuKartonu" * 2, 1200, None, toiletries),
         ]
         shutil.copyfile(ROOT / "test" / "uctenka.png", target / "img" / "vzorek.png")
         for iid, inv, uid, name, price, ends, category in items:
@@ -126,13 +132,15 @@ def main():
                        (iid, inv, uid, name, category, price, round(price / 1.21, 2) if price is not None else None,
                         24 if ends is not None else None, day(ends) if ends is not None else None,
                         "vzorek.png" if iid == 1 else None, timestamp(-inv)))
+        db.execute("update invoices set vybrat=1 where id=8")  # čeká na výběr
+        db.execute("update items set zarazeno=0 where id in (11,12,14)")  # vynechané / nepředvybrané
         db.executemany("insert into events(id,item_id,user_id,date,kind,note,created) values(?,?,1,?,?,?,?)",
                        [(eid, item, day(offset), kind, "Fiktivní záznam", timestamp(offset))
                         for eid, (item, offset, kind) in enumerate(
                             [(3, -3, "reklamace"), (4, -2, "rozbite"), (5, -1, "prodane"),
                              (6, 0, "vyrazene"), (9, -6, "reklamace"), (9, -5, "vyrizeno"),
                              (9, -4, "rozbite"), (9, -3, "opravene")], 1)])
-    print(f"Vzorek připraven: {target} ({len(invoices)} dokladů, 10 věcí, 5 osob, 8 událostí)")
+    print(f"Vzorek připraven: {target} ({len(invoices)} dokladů, 14 věcí, 5 osob, 8 událostí)")
 
 
 if __name__ == "__main__":

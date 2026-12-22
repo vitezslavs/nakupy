@@ -19,7 +19,9 @@ Bez webového frameworku, aplikačních balíčků a buildu frontendu. Dodaný D
 | HTML a provoz | `page()`, `index()`, `item_page()`, `invoice_page()`, `admin_page()`, `checks()`, `ops_page()` |
 | HTTP a start | `H.get()`, `H.post()`, `H.upload()` a `H.admin()`; `main()` obnoví rozpracované doklady a spustí server |
 | Updater v Dockeru | `boot_update()`, `activate()`, `update_worker()`, `H.update_action()` |
-| Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()`, `selftest_schema()`, `selftest_llm_limits()` |
+| Testy | `selftest()`, `selftest_http()`, `selftest_ops()`, `selftest_migration()`, `selftest_schema()`, `selftest_llm_limits()`, `selftest_selection()` |
+
+Doklad s více věcmi čeká na výběr (`invoices.vybrat`), `items.zarazeno` je předvýběr a po potvrzení rozhodnutí; co je v šuplíku, určuje jediná podmínka `SELECTED`.
 
 `fill_image()` nejdřív zkusí odkazy ze čtení dokladu. Když neuspěje a věc má výrobce nebo model, `search_image()` jednou použije stejný model jako čtení. Ten vrací zejména stránky produktů; `page_images()` z nich získá fotku. Pokud ani to nevyjde, fotku lze doplnit ručně. Schválené modely jsou klíče `PRICE` pro aktivního poskytovatele.
 

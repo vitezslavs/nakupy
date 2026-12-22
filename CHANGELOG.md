@@ -2,6 +2,12 @@
 
 ## Nevydáno
 
+## 1.6.0 – 2026-12-22
+
+- Z dokladu s více věcmi si po přečtení vybereš, které patří do šuplíku. Ostatní zůstanou jen na dokladu, přeškrtnuté. Doklad s jednou věcí se zařadí sám jako dosud.
+- Drogerie a potraviny nejsou ve výběru předem zaškrtnuté.
+- Výběr můžeš kdykoli změnit, i u dříve nahraných dokladů: otevři doklad a klikni na Vybrat věci.
+
 ## 1.5.0 – 2026-12-03
 
 - Doklady může místo Azure AI Foundry číst OpenAI. Přepíná se ve Správě → Čtení dokladů, u OpenAI stačí klíč.

@@ -49,7 +49,7 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("NAKUPY_DATA", os.path.join(HERE, "data"))
 CODE = Path(os.environ["NAKUPY_CODE"]).absolute() if os.environ.get("NAKUPY_CODE") else None
@@ -87,12 +87,14 @@ REMEMBER_DAYS = 365     # trvalé přihlášení
 CATEGORIES = ["Elektronika", "Domácí spotřebiče", "Oblečení a obuv", "Nábytek a bydlení", "Nářadí a dílna",
               "Sport a outdoor", "Hračky a děti", "Zahrada", "Auto-moto", "Knihy a média",
               "Drogerie a kosmetika", "Potraviny", "Ostatní"]
+CONSUMABLES = ("Drogerie a kosmetika", "Potraviny")  # ve výběru věcí z dokladu nejsou předem zaškrtnuté
 SNIFF = [(b"%PDF", "application/pdf", "pdf"), (b"\xff\xd8\xff", "image/jpeg", "jpg"),
          (b"\x89PNG", "image/png", "png"), (b"RIFF", "image/webp", "webp")]
 CAT_ICON = {"Elektronika": "💻", "Domácí spotřebiče": "🧺", "Oblečení a obuv": "👕", "Nábytek a bydlení": "🛋️",
             "Nářadí a dílna": "🔧", "Sport a outdoor": "⚽", "Hračky a děti": "🧸", "Zahrada": "🌱",
             "Auto-moto": "🚗", "Knihy a média": "📚", "Drogerie a kosmetika": "🧴", "Potraviny": "🥫"}
 SEARCHING = set()  # id věcí, ke kterým právě běží dohledání fotky
+SEARCHING_LOCK = threading.Lock()
 
 log = logging.getLogger("nakupy")
 REQUEST = threading.local()
@@ -136,6 +138,9 @@ USERS = """(id integer primary key, email text unique, name text not null, pw te
     is_admin integer not null default 0, active integer not null default 1, created text)"""  # e-mail + heslo jen správce
 LAST_EVENT = "(select e.kind from events e where e.item_id=i.id order by e.date desc, e.id desc limit 1)"
 IN_INVENTORY = f"coalesce({LAST_EVENT}, '') not in ('prodane','vyrazene')"
+SELECTED = "v.vybrat=0 and i.zarazeno=1"  # výběr z dokladu je potvrzený a věc do šuplíku patří
+SELECTION_GENERATION = """(select v.file || ':' || coalesce(max(created), '') || ':' || count(*)
+    from items where invoice_id=v.id)"""
 EVENTS = {"reklamace": "Reklamuji", "vyrizeno": "Reklamace vyřízena", "rozbite": "Rozbilo se",
           "prodane": "Prodáno", "vyrazene": "Vyřazeno", "opravene": "Opraveno"}
 EVENT_STAMPS = {"reklamace": ("r-ceka", "V REKLAMACI"), "rozbite": ("r-chyba", "ROZBITÉ"),
@@ -143,7 +148,9 @@ EVENT_STAMPS = {"reklamace": ("r-ceka", "V REKLAMACI"), "rozbite": ("r-chyba", "
 
 
 # Jen přidávat: sloupec s defaultem, tabulku nebo index. Nikdy drop, rename ani změna významu.
-MIGRATIONS = [(1, "počet pokusů čtení dokladu", "alter table invoices add column attempts integer not null default 0")]
+MIGRATIONS = [(1, "počet pokusů čtení dokladu", "alter table invoices add column attempts integer not null default 0"),
+              (2, "doklad čeká na výběr věcí", "alter table invoices add column vybrat integer not null default 0"),
+              (3, "věc patří do šuplíku", "alter table items add column zarazeno integer not null default 1")]
 
 
 def init():
@@ -813,8 +820,10 @@ def get_item(c, item_id):
         join users u on u.id=v.user_id left join categories c on c.id=i.category_id where i.id=?""", (item_id,)).fetchone()
 
 
-def get_invoice(c, inv_id):
-    return c.execute("select v.*, u.name owner from invoices v join users u on u.id=v.user_id where v.id=?",
+def get_invoice(c, inv_id, selection=False):
+    generation = f", {SELECTION_GENERATION} generation" if selection else ""
+    return c.execute(f"select v.*, u.name owner{generation} "
+                     "from invoices v join users u on u.id=v.user_id where v.id=?",
                      (inv_id,)).fetchone()
 
 # ---------- datum a záruka ----------
@@ -1145,32 +1154,42 @@ def process(iid):
             raise ValueError("Na dokladu jsem nenašel žádné zboží (je to faktura nebo účtenka?)")
         step = "uložení"
         date = res["purchase_date"] if warranty_end(res["purchase_date"], 0) else None
-        new = []
+        new, ask = [], len(res["items"]) > 1  # jedna věc se zařadí rovnou, u více vybírá člověk
+        # Čas vytvoření beze změny do mikrosekund; další číslice odliší i identická čtení ve stejnou sekundu.
+        created = f"{now()}.000000{secrets.randbits(128):039d}"
         with db() as c:
-            for (old,) in c.execute("select image from items where invoice_id=? and image is not null", (iid,)).fetchall():
-                rm("img", old)  # opakované zpracování: staré položky i fotky pryč
-            c.execute("delete from items where invoice_id=?", (iid,))
+            c.execute("begin immediate")
+            old = c.execute("select id, image from items where invoice_id=?", (iid,)).fetchall()
             c.execute("""update invoices set state='ok', error=null, merchant=?, merchant_ico=?, number=?,
-                purchase_date=?, currency=?, total_vat=?, total_novat=?, model=? where id=?""",
+                purchase_date=?, currency=?, total_vat=?, total_novat=?, model=?, vybrat=? where id=?""",
                       (res["merchant"], res["merchant_ico"], res["number"], date, (res["currency"] or "CZK")[:3],
-                       res["total_vat"], res["total_novat"], model, iid))
+                       res["total_vat"], res["total_novat"], model, int(ask), iid))
             for it in res["items"]:
+                selected = not ask or it["category"] not in CONSUMABLES
                 novat = it["price_novat"]
                 if novat is None and it["price_vat"] is not None and it["vat_rate"] is not None:
                     novat = round(it["price_vat"] / (1 + it["vat_rate"] / 100), 2)
                 months = it["warranty_months"] if it["warranty_months"] is not None else 24
-                new.append((c.execute("""insert into items(invoice_id, user_id, name, manufacturer, model,
+                item_id = c.execute("""insert into items(invoice_id, user_id, name, manufacturer, model,
                     category_id, quantity, price_vat, price_novat, vat_rate, warranty_months, warranty_end,
-                    description, specs, product_url, created) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    description, specs, product_url, created, zarazeno) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (iid, inv["user_id"], it["name"][:300], it["manufacturer"], it["model"],
                      cats.get(it["category"], cats.get("Ostatní")), it["quantity"], it["price_vat"], novat,
                      it["vat_rate"], months, warranty_end(date, months), clean(it["description"]),
-                     clean(it["specs"]), url_or_none(it["product_url"]), now())).lastrowid,
-                    url_or_none(it["image_url"]),
-                    [u for u in map(url_or_none, [it["product_url"]] + it["image_pages"]) if u][:5]))
+                     clean(it["specs"]), url_or_none(it["product_url"]), created, int(selected))).lastrowid
+                if selected:  # fotky k nepředvybraným věcem až podle výběru
+                    new.append((item_id, url_or_none(it["image_url"]),
+                                [u for u in map(url_or_none, [it["product_url"]] + it["image_pages"]) if u][:5]))
+            # Nové řádky vlož dřív, než smažeš původní: SQLite by jinak mohlo znovu přidělit jejich id.
+            c.executemany("delete from items where id=?", [(i["id"],) for i in old])
+        for i in old:
+            if i["image"]:
+                rm("img", i["image"])
+        if ask:
+            log.info("faktura %s: čeká na výběr, předvybráno %d z %d věcí", iid, len(new), len(res["items"]))
         step = "obrázky"
-        missing = sum(not fill_image(item_id, [img], pages) for item_id, img, pages in new)
-        log.info("faktura %s: hotovo, %d položek, %d bez fotky", iid, len(new), missing)
+        missing = sum(not fill_image(item_id, [img], pages) for item_id, img, pages in new if claim_image(item_id))
+        log.info("faktura %s: hotovo, %d položek, %d bez fotky po hledání", iid, len(res["items"]), missing)
         with db() as c:
             dup = duplicate_of(c, c.execute("select * from invoices where id=?", (iid,)).fetchone())
         if dup:
@@ -1337,10 +1356,17 @@ Tyto weby stahování blokují, nepoužívej je: {blocked}."""
     return save_image(item_id, [a for a, _ in cands], [b for _, b in cands], failed)
 
 
+def claim_image(item_id):
+    with SEARCHING_LOCK:
+        if item_id in SEARCHING:
+            return False
+        SEARCHING.add(item_id)
+        return True
+
+
 def fill_image(item_id, image_urls, page_urls):
     """Fotka k věci: 1) návrhy z hlavního zpracování, 2) cílené hledání. Výsledek (i neúspěch) se zaloguje."""
     failed = set()
-    SEARCHING.add(item_id)
     try:
         name = save_image(item_id, image_urls, page_urls, failed)
         if not name:
@@ -1358,7 +1384,8 @@ def fill_image(item_id, image_urls, page_urls):
             log.warning("obrázek %s: fotka nenalezena (odmítli: %s)", item_id, ", ".join(sorted(failed)) or "–")
         return name
     finally:
-        SEARCHING.discard(item_id)
+        with SEARCHING_LOCK:
+            SEARCHING.discard(item_id)
 
 
 def rm(sub, name):
@@ -1591,16 +1618,25 @@ def invoice_error(error):
 
 
 def queue(c):
-    rows = c.execute("select * from invoices where state<>'ok' order by id desc").fetchall()
+    rows = c.execute(f"""select v.*, (select count(*) from items where invoice_id=v.id) n,
+        {SELECTION_GENERATION} generation from invoices v
+        where state<>'ok' or vybrat=1 order by id desc""").fetchall()
     out = ""
     for r in rows:
-        name = E(r["orig_name"] or f"doklad {r['id']}")
+        name = r["orig_name"] or f"doklad {r['id']}"
         if r["state"] == "pending":
-            out += (f'<div class="tiskarna"><div class="tiskarna-stroj" aria-hidden="true"></div><div><b>{name}</b>'
+            out += (f'<div class="tiskarna"><div class="tiskarna-stroj" aria-hidden="true"></div><div><b>{E(name)}</b>'
                     '<p>Čtu doklad a hledám k věcem fotky. Obvykle 1–\u20603\u00a0minuty, stránka se sama obnoví.</p></div></div>')
+        elif r["state"] == "ok":
+            out += (f'<div class="tiskarna vyber"><div class="tiskarna-stroj" aria-hidden="true"></div><div>'
+                    f'<b>{E(r["merchant"] or name)}</b><p>Přečteno: {pl(r["n"], "věc", "věci", "věcí")}. Co z toho patří do šuplíku?</p></div>'
+                    f'<div class="akce"><a class="btn btn-mala" href="/faktura/{r["id"]}">Vybrat věci</a>'
+                    f'<form method="post" action="/faktura/{r["id"]}/vyber"><input type="hidden" name="vse" value="1">'
+                    f'<input type="hidden" name="generace" value="{E(r["generation"])}">'
+                    f'<button class="btn btn-tichy btn-mala">Zařadit všechny</button></form></div></div>')
         else:
             out += (f'<div class="tiskarna chyba"><div class="tiskarna-stroj" aria-hidden="true"></div><div>'
-                    f'<b>{name}</b><p>{E(invoice_error(r["error"]))}</p></div><div class="akce">'
+                    f'<b>{E(name)}</b><p>{E(invoice_error(r["error"]))}</p></div><div class="akce">'
                     f'<form method="post" action="/faktura/{r["id"]}/znovu"><button class="btn btn-mala">Přečíst znovu</button></form>'
                     f'<a class="btn btn-tichy btn-mala" href="/faktura/{r["id"]}">Otevřít doklad</a></div></div>')
     return (f'<div class="fronta" aria-live="polite">{out}</div>' if out else ""), any(r["state"] == "pending" for r in rows)
@@ -1624,7 +1660,7 @@ def index(admin, q, pref):
     retired = q.get("stav", [""])[0] == "vyrazene"
     today = dt.date.today()
     with db() as c:
-        where, args = ["1=1"], []
+        where, args = [SELECTED], []
         if qtext:
             where.append("(i.name like ? or i.manufacturer like ? or i.model like ? or v.merchant like ?)")
             args += [f"%{qtext}%"] * 4
@@ -1654,12 +1690,12 @@ def index(admin, q, pref):
             order by v.purchase_date desc, i.id desc""", args).fetchall()
         n_all, total, ending = c.execute(f"""select count(*), coalesce(sum(case when coalesce(v.currency,'CZK')='CZK'
             then i.price_vat end), 0), coalesce(sum(i.warranty_end between ? and ?), 0) from items i
-            join invoices v on v.id=i.invoice_id where {IN_INVENTORY}""",
+            join invoices v on v.id=i.invoice_id where {SELECTED} and {IN_INVENTORY}""",
                                          (today.isoformat(), (today + dt.timedelta(days=59)).isoformat())).fetchone()
         qhtml, pending = queue(c)
         persons = people(c)
-        owners = c.execute("""select u.id, u.name from users u where u.active=1 and exists(select 1 from invoices v
-            join items i on i.invoice_id=v.id where v.user_id=u.id) order by u.name""").fetchall()
+        owners = c.execute(f"""select u.id, u.name from users u where u.active=1 and exists(select 1 from invoices v
+            join items i on i.invoice_id=v.id where v.user_id=u.id and {SELECTED}) order by u.name""").fetchall()
     if len(persons) == 1:
         pref = persons[0]["id"]
     prehled = ""
@@ -1716,7 +1752,7 @@ def index(admin, q, pref):
 {prehled}
 <form class="supl" id="nahrat" method="post" action="/nahrat" enctype="multipart/form-data">
 <div class="supl-papiry" aria-hidden="true"><i></i><i></i><i></i></div><div class="supl-celo">
-<h2>Vhoď doklad do šuplíku</h2><p>Faktura v PDF nebo fotka účtenky. Věci z ní vypíšu sám, dohledám k nim fotku a pohlídám záruku.</p>
+<h2>Vhoď doklad do šuplíku</h2><p>Faktura v PDF nebo fotka účtenky. Věci z ní vypíšu sám, dohledám k nim fotku a pohlídám záruku. Když je jich víc, vybereš, které sem patří.</p>
 <p id="osoba-nadpis"><b>Kdo doklad nahrává?</b></p>{person_seg(persons, pref, "osoba-nadpis")}
 <div class="akce"><label class="btn btn-hlavni">📄 Vybrat soubor<input class="vh" type="file" name="soubor" accept="application/pdf,image/jpeg,image/png,image/webp" multiple onchange="go(this)"></label>
 <label class="btn">📷 Vyfotit účtenku<input class="vh" type="file" name="soubor" accept="image/*" capture="environment" onchange="go(this)"></label></div>
@@ -1870,14 +1906,22 @@ def receipt(v, items, link_items=False, limit=None, dup=False):
         stamp, total = '<div class="razitko r-chyba"><b>Chyba<br>čtení</b></div>', "–"
     else:
         shown = items[:limit] if limit else items
-        rows = "".join(f'<div class="uctenka-radek"><span>{f"<a href=/vec/{i[0]}>{E(i[1])}</a>" if link_items else E(i[1])}'
-                       f'</span><span>{money(i[2], v["currency"])}</span></div>' for i in shown)
+        def label(i):
+            if v["vybrat"]:
+                return E(i[1])
+            if not i[3]:
+                return f'<s class="mute">{E(i[1])}</s>'  # na dokladu je, v šuplíku ne
+            return f"<a href=/vec/{i[0]}>{E(i[1])}</a>" if link_items else E(i[1])
+        rows = "".join(f'<div class="uctenka-radek"><span>{label(i)}</span><span>{money(i[2], v["currency"])}</span></div>'
+                       for i in shown)
         if len(items) > len(shown):
             rows += f'<div class="uctenka-radek"><span class="mute">a {pl(len(items) - len(shown), "další", "další", "dalších")}</span><span></span></div>'
-        if dup:
+        if v["vybrat"]:
+            stamp = '<p class="stav-veci r-ceka">Vyber věci do šuplíku</p><div class="razitko r-ceka"><b>Vyber<br>věci</b></div>'
+        elif dup:
             stamp = '<p class="stav-veci r-ceka">Už je v šuplíku</p><div class="razitko r-ceka"><b>Už je<br>v šuplíku</b></div>'
         else:
-            count = pl(len(items), "věc", "věci", "věcí")
+            count = pl(sum(i[3] for i in items), "věc", "věci", "věcí")
             stamp = (f'<p class="stav-veci r-ok">Hotovo · {count}</p>'
                      f'<div class="razitko r-ok"><b>Hotovo<br>{count}</b></div>')
         total = money(v["total_vat"], v["currency"])
@@ -1892,7 +1936,7 @@ def invoices_page(admin):
     with db() as c:
         rows = c.execute("select v.*, u.name owner from invoices v join users u on u.id=v.user_id order by v.id desc").fetchall()
         items = {}
-        for i in c.execute("select invoice_id, id, name, price_vat from items order by id"):
+        for i in c.execute("select invoice_id, id, name, price_vat, zarazeno from items order by zarazeno desc, id"):
             items.setdefault(i[0], []).append(i[1:])
         dups = {v["id"] for v in rows if duplicate_of(c, v)}
     cards = "".join(f'<a class="uctenka-obal" href="/faktura/{v["id"]}">{receipt(v, items.get(v["id"], []), limit=4, dup=v["id"] in dups)}</a>'
@@ -1905,27 +1949,44 @@ def invoices_page(admin):
 
 def invoice_page(admin, inv_id):
     with db() as c:
-        v = get_invoice(c, inv_id)
+        c.execute("begin")  # generace a zobrazené položky ze stejného snímku
+        v = get_invoice(c, inv_id, selection=True)
         if not v:
             return None
-        items = c.execute("select id, name, price_vat from items where invoice_id=? order by id", (inv_id,)).fetchall()
+        items = c.execute("select id, name, price_vat, zarazeno from items where invoice_id=? order by id", (inv_id,)).fetchall()
         dup = duplicate_of(c, v)
         persons = people(c)
     if v["user_id"] not in [p["id"] for p in persons]:  # nahrála to dnes skrytá osoba: ať jde zvolit znovu
         persons.append({"id": v["user_id"], "name": v["owner"]})
     state = {"ok": "", "pending": '<div class="zprava info">Čtu doklad… obvykle 1–\u20603\u00a0minuty, stránka se sama obnoví.</div>',
              "error": f'<div class="zprava chyba"><p>{E(invoice_error(v["error"]))}</p></div>'}[v["state"]]
+    choice = ""
+    if v["state"] != "pending" and (items or v["vybrat"]):
+        boxes = "".join(f'<label class="zatrzitko"><input type="checkbox" name="vec-{i["id"]}" value="1"{" checked" if i["zarazeno"] else ""}>'
+                        f'<span>{E(i["name"])} <span class="mute">{money(i["price_vat"], v["currency"])}</span></span></label>' for i in items)
+        hint = ("Zaškrtni, co patří do šuplíku. Zbytek zůstane jen na dokladu a výběr můžeš kdykoli změnit."
+                if items else "Na dokladu už nejsou žádné věci. Můžeš ho uložit bez nich.")
+        clear = """<button type="button" class="btn btn-tichy" onclick="this.form.querySelectorAll('[type=checkbox]').forEach(e=>e.checked=false)">Odškrtnout vše</button>""" if items else ""
+        choice = f"""<form class="karta vyber-veci" method="post" action="/faktura/{v['id']}/vyber">
+<input type="hidden" name="generace" value="{E(v['generation'])}">
+<p>{hint}</p>{boxes}
+<div class="akce"><button class="btn btn-hlavni">{'Zařadit vybrané' if v['vybrat'] else 'Uložit výběr'}</button>
+{clear}</div></form>"""
+    if choice and v["vybrat"]:
+        state, choice = state + f'<section class="sekce"><h2>Co z dokladu patří do šuplíku?</h2>{choice}</section>', ""
+    elif choice:
+        choice = f'<details class="uprava"><summary class="btn">Vybrat věci</summary>{choice}</details>'
     delete = f"""<form class="nebezpecne-zona akce" method="post" action="/faktura/{v['id']}/smazat" onsubmit="return confirm('Smazat doklad i všechny věci z něj?')">
 <button class="btn btn-nebezpecne btn-mala">Smazat doklad i věci</button><span class="mute">Smaže se originál i všechny věci z něj.</span></form>""" \
         if admin else '<p class="mute sekce">Smazat doklad může jen správce (přihlášení ve Správě).</p>'
-    actions = f"""<details class="uprava"><summary class="btn">✏️ Opravit doklad</summary>
+    actions = f"""{choice}<details class="uprava"><summary class="btn">✏️ Opravit doklad</summary>
 <form class="karta" method="post" action="/faktura/{v['id']}/upravit"><div class="mrizka-2">
 {field('merchant', 'Obchod', v['merchant'])}{field('merchant_ico', 'IČO', v['merchant_ico'])}{field('number', 'Číslo dokladu', v['number'])}
 {field('purchase_date', 'Datum nákupu', v['purchase_date'], 'date')}{field('total_vat', 'Celkem s DPH', v['total_vat'], 'number')}
 {field('total_novat', 'Celkem bez DPH', v['total_novat'], 'number')}</div>
 <div class="pole"><label id="f-osoba">Kdo doklad nahrál</label>{person_seg(persons, v['user_id'], 'f-osoba')}</div>
 <label class="zatrzitko"><input type="checkbox" name="prepocet" value="1" checked> Přepočítat konec záruky věcí podle data nákupu</label>
-<button class="btn btn-hlavni">Uložit</button></form></details>{delete}"""
+<button class="btn{'' if v['vybrat'] else ' btn-hlavni'}">Uložit</button></form></details>{delete}"""
     cost = f' · čtení stálo {money(v["usd"], "USD", decimals=2)}' if v["usd"] and admin else ""
     if dup:
         state += (f'<div class="zprava info">Tenhle doklad už v šuplíku je jako <a href="/faktura/{dup}">starší doklad</a> '
@@ -1936,10 +1997,10 @@ def invoice_page(admin, inv_id):
 <p class="mute">doklad {E(v['number'] or '–')} · koupeno {cz_date(v['purchase_date'])} · nahráno {cz_date(v['uploaded'])}{cost}</p>
 <dl class="fakta"><div><dt>Celkem s DPH</dt><dd class="velka">{money(v['total_vat'], v['currency'])}</dd></div>
 <div><dt>Celkem bez DPH</dt><dd>{money(v['total_novat'], v['currency'])}</dd></div>
-<div><dt>Věcí z dokladu</dt><dd>{len(items)}</dd></div><div><dt>Kdo nahrál</dt><dd>{E(v['owner'])}</dd></div></dl>
-<div class="akce"><a class="btn btn-hlavni" href="/soubor/{v['id']}" target="_blank">🧾 Ukázat originál</a>
+<div><dt>Věcí v šuplíku</dt><dd>{0 if v['vybrat'] else sum(i['zarazeno'] for i in items)} z {len(items)}</dd></div><div><dt>Kdo nahrál</dt><dd>{E(v['owner'])}</dd></div></dl>
+<div class="akce"><a class="btn{'' if v['vybrat'] else ' btn-hlavni'}" href="/soubor/{v['id']}" target="_blank">🧾 Ukázat originál</a>
 <a class="btn" href="/soubor/{v['id']}?dl=1">Stáhnout</a>
-<form method="post" action="/faktura/{v['id']}/znovu" onsubmit="return confirm('Přečíst doklad znovu? Ruční úpravy věcí z něj se přepíšou.')"><button class="btn btn-tichy">Přečíst znovu</button></form></div>{actions}</div></div>"""
+<form method="post" action="/faktura/{v['id']}/znovu" onsubmit="return confirm('Přečíst doklad znovu? Ruční úpravy a výběr věcí z něj se přepíšou.')"><button class="btn btn-tichy">Přečíst znovu</button></form></div>{actions}</div></div>"""
     return page("Doklad", body, admin, refresh=v["state"] == "pending", active="doklady")
 
 
@@ -2348,7 +2409,7 @@ def ops_page(user, query):
         errs = c.execute("select v.id, v.orig_name, v.error, u.name from invoices v join users u on u.id=v.user_id "
                          "where state='error' order by v.id desc").fetchall()
         noimg = c.execute("select i.id, i.name, u.name owner from items i join users u on u.id=i.user_id "
-                          "where image is null order by i.id desc").fetchall()
+                          f"join invoices v on v.id=i.invoice_id where i.image is null and {SELECTED} order by i.id desc").fetchall()
     today = money(spent, "USD", decimals=2)
     try:
         limit = daily_limit()  # před čtením logu, aby se ukázalo i právě vzniklé varování
@@ -2494,6 +2555,7 @@ FORM_ERRORS = {
     "heslo musí mít aspoň 8 znaků": "Heslo musí mít aspoň 8 znaků.",
     "heslo má jen správce": "Heslo může mít jen správce.",
     "osoba neexistuje": "Tahle osoba už neexistuje.",
+    "doklad se mezitím změnil": "Doklad se mezitím změnil. Otevři ho a vyber věci znovu.",
 }
 
 
@@ -2894,8 +2956,7 @@ class H(BaseHTTPRequestHandler):
                     c.execute("update items set image=? where id=?", (name, oid))
                     log.info("obrázek %s: nahrán ručně (%d B)", oid, len(f))
                 elif action == "najit-foto":
-                    if oid not in SEARCHING:
-                        SEARCHING.add(oid)  # hned, ať detail po přesměrování ukáže „hledám“
+                    if claim_image(oid):
                         bg(fill_image, oid, [], [i["product_url"]])
                 elif action == "upravit":
                     name = form["name"].strip()[:300]
@@ -2914,10 +2975,16 @@ class H(BaseHTTPRequestHandler):
                     c.execute("delete from items where id=?", (oid,))
                     loc = "/"
             else:
-                v = c.execute("select * from invoices where id=?", (oid,)).fetchone()
-                if v:
+                if action == "vyber":
+                    c.execute("begin immediate")  # stav dokladu i id položek musí platit až do zápisu
+                    v = get_invoice(c, oid, selection=True)
+                else:
+                    v = c.execute("select * from invoices where id=?", (oid,)).fetchone()
+                if v and action != "vyber":
                     log.info("faktura %s: %s, %s", oid, action, self.who())
-                if not v:
+                if action == "vyber" and (not v or v["state"] == "pending"):
+                    raise ValueError("doklad se mezitím změnil")
+                elif not v:
                     loc = None
                 elif action == "upravit":
                     date = date_or_none(form["purchase_date"])
@@ -2941,6 +3008,31 @@ class H(BaseHTTPRequestHandler):
                         c.commit()  # worker musí vidět reset dřív, než si zapíše první pokus
                         bg(process, oid)
                         loc = "/"
+                elif action == "vyber":
+                    items = c.execute("select id, image, product_url, zarazeno from items where invoice_id=?", (oid,)).fetchall()
+                    ids = {f'vec-{i["id"]}': i["id"] for i in items}
+                    chosen = {k for k in form if isinstance(k, str) and k.startswith("vec-")}
+                    generation = form.get("generace")
+                    # I starý prázdný výběr smí potvrdit tentýž doklad, pokud už na něm vůbec nic nezbylo.
+                    empty = (not items and not chosen and "vse" not in form and isinstance(generation, str)
+                             and generation.startswith(v["file"] + ":"))
+                    if not chosen <= ids.keys() or (generation != v["generation"] and not empty):
+                        raise ValueError("doklad se mezitím změnil")
+                    if "vse" in form:
+                        chosen = ids.keys()
+                    c.execute("update invoices set vybrat=0 where id=?", (oid,))
+                    c.executemany("update items set zarazeno=? where id=?", [(int(k in chosen), i) for k, i in ids.items()])
+                    with SEARCHING_LOCK:
+                        photos = [(i["id"], i["product_url"]) for i in items if f'vec-{i["id"]}' in chosen
+                                  and not i["zarazeno"] and not i["image"] and i["id"] not in SEARCHING]
+                        c.commit()  # až potom smí worker číst a úspěch do logu
+                        SEARCHING.update(i for i, _ in photos)
+                    log.info("faktura %s: výběr, v šuplíku %d z %d věcí, vynecháno %s, %s", oid, len(chosen), len(ids),
+                             sorted(ids[k] for k in ids.keys() - chosen), self.who())
+                    for i, url in photos:
+                        bg(fill_image, i, [], [url])
+                    if v["vybrat"]:
+                        loc = "/#vitrina"
                 elif action == "smazat":
                     for i in c.execute("select image from items where invoice_id=? and image is not null", (oid,)):
                         rm("img", i[0])
@@ -3389,9 +3481,9 @@ def selftest():
     assert pl(1, "den", "dny", "dní") == "1\u00a0den" and pl(3, "den", "dny", "dní") == "3\u00a0dny"
     assert pl(1005, "x", "y", "dní") == "1\u00a0005\u00a0dní"
     invoice = dict(state="ok", merchant="Papírový obchod", number="", purchase_date=None,
-                   currency="CZK", total_vat=60, owner="A")
+                   currency="CZK", total_vat=60, owner="A", vybrat=0)
     assert '<p class="stav-veci r-ok">Hotovo · 6\u00a0věcí</p>' in receipt(
-        invoice, [(i, f"Věc {i}", 10) for i in range(6)], limit=4), "R3: stav a celý počet musí být i mimo razítko"
+        invoice, [(i, f"Věc {i}", 10, 1) for i in range(6)], limit=4), "R3: stav a celý počet musí být i mimo razítko"
     assert span_text(730) == "2\u00a0roky" and span_text(457) == "1\u00a0rok a 3\u00a0měsíce" and span_text(61) == "2\u00a0měsíce"
     t = dt.date.today()
     assert warranty(None)[0] == "z-nevim" and warranty((t - dt.timedelta(1)).isoformat())[0] == "z-po"
@@ -3679,6 +3771,7 @@ def selftest_http(person, item, inv):
         s, h, _ = req(f"/faktura/{inv}/upravit", {"merchant": "", "merchant_ico": "", "number": "", "purchase_date": "",
                                                   "total_vat": "", "total_novat": "", "osoba": str(jana)})
         assert s == 400 and count("select user_id from invoices where id=?", inv) == person
+        selftest_selection(req, person, item, ck)
         # Život věci: skutečné HTTP hranice, deterministický stav a historie reklamací.
         today = dt.date.today()
         past = (today - dt.timedelta(days=2)).isoformat()
@@ -4225,6 +4318,168 @@ def selftest_about(req, cookie):
                     ("WARNING", f"o aplikaci: soubor {file.name} nejde přečíst ({type(error).__name__})")]
 
 
+def selftest_selection(req, person, foreign_item, cookie):
+    """Čtení → výběr → šuplík: pleny zůstanou jen na dokladu, zásuvka je v šuplíku. Model i fotky jsou náhrady."""
+    from unittest.mock import patch
+
+    module = sys.modules[__name__]
+
+    def thing(name, category, price):
+        return dict.fromkeys(("manufacturer", "model", "description", "specs", "product_url", "image_url")) | {
+            "name": name, "category": category, "quantity": 1, "price_vat": price, "price_novat": None, "vat_rate": 21,
+            "warranty_months": 24, "image_pages": []}
+    result = {"merchant": "Zkušební obchod", "merchant_ico": None, "number": "V-1", "purchase_date": "2026-12-01",
+              "currency": "CZK", "total_vat": 1500, "total_novat": None,
+              "items": [thing("Pleny A", "Drogerie a kosmetika", 600), thing("Chytrá zásuvka", "Elektronika", 300),
+                        thing("Pleny B", "Hračky a děti", 600)]}
+    with db() as c:
+        iid = c.execute("insert into invoices(user_id,file,mime,uploaded) values(?,'vyber','application/pdf',?)",
+                        (person, now())).lastrowid
+    path = os.path.join(DATA, "faktury", "vyber")
+    Path(path).write_bytes(b"%PDF")
+    page_url, choose = f"/faktura/{iid}", f"/faktura/{iid}/vyber"
+
+    def fake_photo(item_id, *_):
+        SEARCHING.discard(item_id)
+        return "x"
+
+    def read(items):
+        with db() as c:
+            c.execute("update invoices set state='pending', attempts=0 where id=?", (iid,))
+        with patch.object(module, "call", return_value=(result | {"items": items}, 0)), \
+                patch.object(module, "fill_image", side_effect=fake_photo) as photo:
+            process(iid)
+        with db() as c:
+            rows = c.execute("select id, name, zarazeno from items where invoice_id=? order by id", (iid,)).fetchall()
+        generation = re.search(r'name="generace" value="([^"]+)"', req(page_url)[2])[1]
+        return ({r["name"]: r["id"] for r in rows}, [r["zarazeno"] for r in rows],
+                [a.args[0] for a in photo.call_args_list], {"generace": html.unescape(generation)})
+
+    def drawer():
+        body = req("/")[2]
+        return [name for name in ("Pleny A", "Chytrá zásuvka", "Pleny B") if f"<h3>{name}</h3>" in body]
+
+    def snapshot():
+        with db() as c:
+            return (c.execute("select state, vybrat from invoices where id=?", (iid,)).fetchone(),
+                    c.execute("select id, zarazeno from items where invoice_id=? order by id", (iid,)).fetchall())
+
+    def rejected(form, origin=None):
+        before = snapshot()
+        if origin is None:
+            s, _, body = req(choose, form)
+            assert s == 400 and "Doklad se mezitím změnil." in body, f"{form}: HTTP {s}"
+        else:
+            assert req(choose, form, origin=origin)[0] == 403
+        assert snapshot() == before
+
+    def committed_photo(_, item_id, *_args):
+        invoice, rows = snapshot()  # jako worker na samostatném spojení
+        assert invoice["vybrat"] == 0 and dict(rows)[item_id] == 1
+
+    try:
+        overview = re.search(r'<div class="prehled"[^>]*><div><b>.*?</span></div>', req("/")[2])
+        ids, picked, photos, form = read(result["items"][:1])  # i samotná drogerie se zařadí bez ptaní
+        assert picked == [1] and photos == [ids["Pleny A"]] and drawer() == ["Pleny A"]
+        assert 'class="tiskarna vyber"' not in req("/")[2]
+
+        stale = form | {f'vec-{ids["Pleny A"]}': "1"}
+        ids, picked, photos, form = read(result["items"])
+        assert picked == [0, 1, 1] and photos == [ids["Chytrá zásuvka"], ids["Pleny B"]]  # Drogerie se nepředvybírá
+        body = req("/")[2]
+        assert drawer() == [] and 'class="tiskarna vyber"' in body and "Přečteno: 3\u00a0věci." in body
+        assert overview and overview[0] in body and "Chytrá zásuvka" not in req("/?q=Chytr")[2]
+        assert f'/vec/{ids["Chytrá zásuvka"]}"' not in req("/admin/provoz", cookie=cookie)[2]
+        body = req(page_url)[2]
+        assert f'name="vec-{ids["Pleny A"]}" value="1">' in body and f'name="vec-{ids["Chytrá zásuvka"]}" value="1" checked>' in body
+        assert "<b>Vyber<br>věci</b>" in body and f'href=/vec/{ids["Chytrá zásuvka"]}' not in body
+
+        one = form | {f'vec-{ids["Chytrá zásuvka"]}': "1"}
+        added = form | {f'vec-{ids["Pleny A"]}': "1"}
+        with patch.object(log, "warning") as warn:
+            rejected(one | {f"vec-{foreign_item}": "1"})
+            rejected(stale)  # původní řádek po přečtení znovu nesmí získat význam nového
+            rejected(form | {"vse": "1", f"vec-{foreign_item}": "1"})
+            assert warn.call_count == 3 and choose in str(warn.call_args_list[0])
+        rejected(one, origin="http://zly.example")
+        with patch.object(module, "bg", side_effect=committed_photo) as worker, patch.object(log, "info") as info:
+            s, h, _ = req(choose, one)
+            assert s == 303 and h["Location"] == "/#vitrina" and drawer() == ["Chytrá zásuvka"]
+            worker.assert_not_called()  # fotka předvybrané věci se hledala už po přečtení
+            assert any("výběr, v šuplíku" in str(call) and str(ids["Pleny A"]) in str(call) for call in info.call_args_list)
+            body = req(page_url)[2]
+            assert "<dd>1 z 3</dd>" in body and '<s class="mute">Pleny A</s>' in body and "Hotovo · 1\u00a0věc<" in body
+            assert "Uložit výběr" in body and 'class="tiskarna vyber"' not in req("/")[2]
+            body = req("/admin/provoz", cookie=cookie)[2]
+            assert f'<a href="/vec/{ids["Chytrá zásuvka"]}">Chytrá zásuvka</a>' in body
+            assert f'<a href="/vec/{ids["Pleny A"]}">Pleny A</a>' not in body
+            # Změna názoru: dodatečně přidaná věc si najde fotku, vynechaná z šuplíku zmizí.
+            s, h, _ = req(choose, added)
+            assert s == 303 and h["Location"] == page_url and drawer() == ["Pleny A"]
+            assert req(choose, form)[0] == req(choose, added)[0] == 303  # při běžícím hledání se nové nespustí
+            worker.assert_called_once_with(fill_image, ids["Pleny A"], [], [None])
+            SEARCHING.discard(ids["Pleny A"])
+            assert req(choose, form)[0] == 303 and drawer() == []  # nic: doklad zůstane, šuplík je bez věcí
+            with db() as c:
+                c.execute("update items set image='test.png' where id=?", (ids["Pleny A"],))
+            assert req(choose, added)[0] == 303 and worker.call_count == 1  # už má fotku
+            with db() as c:
+                c.execute("update items set image=null where id=?", (ids["Pleny A"],))
+        ids, _, _, form = read(result["items"])
+        assert f'name="vse" value="1"><input type="hidden" name="generace" value="{E(form["generace"])}">' in req("/")[2]
+        with patch.object(module, "bg"):
+            assert req(choose, form | {"vse": "1"})[0] == 303 and drawer() == ["Pleny A", "Chytrá zásuvka", "Pleny B"]
+        with db() as c:
+            c.execute("update invoices set state='pending' where id=?", (iid,))
+        with patch.object(log, "warning"):
+            rejected(form)  # právě se čte znovu; prázdný POST nesmí odznačit stávající výběr
+        with db() as c:
+            c.execute("delete from items where invoice_id=?", (iid,))
+            c.execute("update invoices set state='ok', vybrat=1 where id=?", (iid,))
+        assert f'action="{choose}"' in req(page_url)[2]
+        with patch.object(log, "warning"), patch.object(module, "bg") as worker:
+            deleted = {f'vec-{ids["Pleny A"]}': "1"}
+            rejected(form | deleted)  # mezitím správce smazal všechny položky
+            current = re.search(r'name="generace" value="([^"]+)"', req(page_url)[2])[1]
+            rejected({"generace": html.unescape(current), "vse": "1"} | deleted)
+            rejected(form | {"vse": "1"})
+            worker.assert_not_called()
+        with patch.object(module, "bg") as worker:
+            s, h, _ = req(choose, form)
+            assert s == 303 and h["Location"] == "/#vitrina" and 'class="tiskarna vyber"' not in req("/")[2]
+            worker.assert_not_called()
+
+        old, _, _, form = read(result["items"][1:])  # dva nejvyšší řádky v DB
+        last = old["Pleny B"]
+        assert req(f"/vec/{last}/smazat", {}, cookie=cookie)[0] == 303
+        new, _, _, _ = read(result["items"][:2])
+        assert new["Pleny A"] == last  # SQLite nové drogerii přidělilo právě uvolněné ID
+        with patch.object(module, "bg") as worker:
+            rejected(form | {f"vec-{last}": "1"})
+            rejected(form | {"vse": "1", f"vec-{last}": "1"})
+            rejected(form | {"vse": "1"})
+            worker.assert_not_called()
+
+        for item_id in new.values():
+            assert req(f"/vec/{item_id}/smazat", {}, cookie=cookie)[0] == 303
+        with patch.object(module, "now", return_value="2026-12-22 20:43:10"):
+            old, _, _, form = read(result["items"][:2])
+            for item_id in old.values():
+                assert req(f"/vec/{item_id}/smazat", {}, cookie=cookie)[0] == 303
+            new, _, _, current = read(result["items"][:2])
+        assert new == old and current != form  # identické ID, obsah i sekunda vytvoření
+        with patch.object(module, "bg") as worker:
+            rejected(form | {f'vec-{old["Pleny A"]}': "1"})
+            rejected(form | {"vse": "1"})
+            rejected(form)
+            worker.assert_not_called()
+    finally:
+        SEARCHING.clear()
+        os.remove(path)
+        with db() as c:
+            c.execute("delete from invoices where id=?", (iid,))
+
+
 def selftest_daily_limit(req, cookie, uid):
     from unittest.mock import patch
 
@@ -4491,7 +4746,7 @@ def selftest_schema():
         tables = ("users", "sessions", "categories", "invoices", "items", "events")
         with contextlib.closing(db()) as c:
             before = {table: c.execute(f"select * from {table} order by rowid").fetchall() for table in tables}
-            columns = ", ".join(r[1] for r in c.execute("pragma table_info(invoices)"))
+            columns = {table: ", ".join(r[1] for r in c.execute(f"pragma table_info({table})")) for table in tables}
         with patch.object(module, "migration_backup", side_effect=OSError("test zálohy")), patch.object(log, "error") as error:
             try:
                 migrate()
@@ -4501,7 +4756,7 @@ def selftest_schema():
         error.assert_called_once()
         with db() as c:
             assert c.execute("pragma user_version").fetchone()[0] == 0
-            assert [r[1] for r in c.execute("pragma table_info(invoices)")] == columns.split(", ")
+            assert [r[1] for r in c.execute("pragma table_info(invoices)")] == columns["invoices"].split(", ")
 
         folder = Path(tmp, "zalohy")
         folder.mkdir()
@@ -4519,17 +4774,19 @@ def selftest_schema():
             for table, rows in before.items():
                 assert copy.execute(f"select * from {table} order by rowid").fetchall() == list(map(tuple, rows))
         with db() as c:
-            assert c.execute("pragma user_version").fetchone()[0] == 1
-            assert c.execute("select attempts from invoices").fetchone()[0] == 0
+            assert c.execute("pragma user_version").fetchone()[0] == MIGRATIONS[-1][0]
+            assert tuple(c.execute("select attempts, vybrat from invoices").fetchone()) == (0, 0)
+            assert c.execute("select zarazeno from items").fetchone()[0] == 1  # dosavadní věci zůstávají v šuplíku
             for table, rows in before.items():
-                assert c.execute(f"select {columns if table == 'invoices' else '*'} from {table} order by rowid").fetchall() == rows
+                assert c.execute(f"select {columns[table]} from {table} order by rowid").fetchall() == rows
             assert not c.execute("pragma foreign_key_check").fetchall()
         with patch.object(module, "migration_backup") as no_backup:
             init()  # opakovaný start
         no_backup.assert_not_called()
 
-        invalid = MIGRATIONS + [(2, "vratný krok", "create table test_rollback(id integer)"),
-                                (3, "vadný krok", "neplatné SQL")]
+        known = MIGRATIONS[-1][0]
+        invalid = MIGRATIONS + [(known + 1, "vratný krok", "create table test_rollback(id integer)"),
+                                (known + 2, "vadný krok", "neplatné SQL")]
         with patch.object(module, "MIGRATIONS", invalid), patch.object(log, "error") as error:
             try:
                 migrate()
@@ -4537,9 +4794,9 @@ def selftest_schema():
             except sqlite3.OperationalError:
                 pass
         error.assert_called_once()
-        assert error.call_args.args[1:4] == (3, "vadný krok", "transakce")
+        assert error.call_args.args[1:4] == (known + 2, "vadný krok", "transakce")
         with db() as c:
-            assert c.execute("pragma user_version").fetchone()[0] == 1
+            assert c.execute("pragma user_version").fetchone()[0] == known
             assert not c.execute("select 1 from sqlite_schema where name='test_rollback'").fetchone()
             c.execute("create table future(id integer)")
             c.execute("pragma user_version=9")

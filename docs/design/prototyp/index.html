@@ -21,7 +21,7 @@
     <div class="supl-papiry" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="supl-celo">
       <h2>Vhoď doklad do šuplíku</h2>
-      <p>Faktura v PDF nebo fotka účtenky. Věci z ní vypíšu sám, dohledám k nim fotku a pohlídám záruku.</p>
+      <p>Faktura v PDF nebo fotka účtenky. Věci z ní vypíšu sám, dohledám k nim fotku a pohlídám záruku. Když je jich víc, vybereš, které sem patří.</p>
       <p id="osoba-nadpis"><b>Kdo doklad nahrává?</b></p>
       <div class="segment" role="radiogroup" aria-labelledby="osoba-nadpis">
         <label><input type="radio" name="osoba" value="1" required><span>Jana</span></label>
@@ -36,6 +36,12 @@
   </form>
 
   <div class="fronta" aria-live="polite">
+    <div class="tiskarna vyber">
+      <div class="tiskarna-stroj" aria-hidden="true"></div>
+      <div><b>Alza.cz</b><p>Přečteno: 3&nbsp;věci. Co z toho patří do šuplíku?</p></div>
+      <div class="akce"><a class="btn btn-mala" href="styleguide.html#ukazka-vyberu">Vybrat věci</a>
+        <button class="btn btn-tichy btn-mala" type="button">Zařadit všechny</button></div>
+    </div>
     <div class="tiskarna">
       <div class="tiskarna-stroj" aria-hidden="true"></div>
       <div><b>uctenka-lidl.jpg</b><p>Čtu doklad a hledám k věcem fotky. Obvykle 1–3 minuty, stránka se sama obnoví.</p></div>

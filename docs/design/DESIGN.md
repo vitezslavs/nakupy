@@ -119,6 +119,9 @@ File input je `.vh` (skrytý, ale fokusovatelný) uvnitř `label.btn`, tlačítk
 Řádek ve frontě: vlevo animovaná tiskárna (papír vyjíždí), vpravo název souboru + „Čtu doklad… obvykle 1–3 minuty,
 stránka se sama obnoví.“ Chyba = `.tiskarna.chyba` (cihlové pozadí, papír stojí nakřivo), lidský důvod
 a co dělat dál + „Přečíst znovu“ a „Otevřít doklad“. Kontejner `.fronta` má `aria-live="polite"`.
+Přečtený doklad čekající na výběr = `.tiskarna.vyber` (hořčicové pozadí, papír vyjetý, bez animace). Počet věcí
+doplň otázkou „Co z toho patří do šuplíku?“ a akcemi „Vybrat věci“ a „Zařadit všechny“. Výběr patří na stránku
+dokladu, ne do fronty, která se při čtení jiného dokladu sama obnovuje.
 
 ### Přehled `.prehled`
 Dvě velká čísla (počet věcí, celková hodnota) + žlutý proužek `a.pozor` „N záruk končí do 2 měsíců →“ (odkaz na
@@ -156,8 +159,9 @@ Reklamační list je HTML s `print()`, tisk skryje lišty a jeho tlačítka; do 
 ### Účtenka `.uctenka` (doklad)
 Zoubkovaný spodní okraj je `mask: conic-gradient(...)`, stín proto nese obal `.uctenka-obal` (`filter: drop-shadow`).
 Hlavička = obchod (Fraunces) + datum · číslo dokladu, řádky `.uctenka-radek` (název … tečky … cena), součet,
-dole razítko stavu (`r-ok` Hotovo · `r-ceka` Čtu doklad / **Už je v šuplíku** = duplicita · `r-chyba` Chyba čtení).
-Seznam dokladů = mřížka `.uctenky`.
+dole razítko stavu (`r-ok` Hotovo · `r-ceka` Čtu doklad / **Vyber věci** / **Už je v šuplíku** = duplicita · `r-chyba` Chyba čtení).
+Přeškrtnutý název (`<s class="mute">`, bez odkazu na věc) znamená: na dokladu je, v šuplíku ne. Částka dokladu
+se nemění. Seznam dokladů = mřížka `.uctenky`, na každé účtence jsou zařazené věci první.
 
 ### Detail věci `.detail`
 Vlevo `.polaroid` (od 900 px lepkavý) s razítkem záruky, vpravo: štítky, `h1`, popis `.vyrazne`, odkaz na produkt,
@@ -175,6 +179,9 @@ File input má styl přes `::file-selector-button` (pilulka jako `.btn`).
 `popisek | pole | tlačítko` (`9em minmax(0,1fr) 11em`); pod touto hranicí jsou prvky pod sebou
 a pole i tlačítko vyplní šířku. Zaškrtávátko `.zatrzitko`
 (22 px, švestkové). Volba z pár možností = `.segment` (radio pilulky, při víc možnostech se zalomí), ne `select`. Hledání `.hledat` (kulaté pole s lupou z CSS). Dvousloupec `.mrizka-2` od 760 px.
+`.vyber-veci` je karta se zaškrtávátky `.zatrzitko` (název a cena) a tichou akcí „Odškrtnout vše“. U čekajícího
+dokladu je hned nahoře pod „Co z dokladu patří do šuplíku?“ s jedinou hlavní akcí „Zařadit vybrané“. U hotového
+dokladu je pod „Vybrat věci“ vedle „Opravit doklad“ a potvrzuje se tlačítkem „Uložit výběr“.
 
 ### Zprávy `.zprava`
 Úspěch (šalvěj ✓), `.info` (hořčice i), `.chyba` (cihla ✗). Vždy celá věta, co se stalo a co dál.
@@ -286,6 +293,7 @@ commitu jako kód a CSS. Reklamační list do prototypu nepatří.
 | 2026-11-29 | v1.2 bez přihlášení: v šuplíku „Kdo doklad nahrává?“ (`.segment`) místo „Ukázat věci i rodině“, filtr kdo nahrál, jméno v metě karty i na účtence, štítek „Rodina“ pryč, `.ja` jen u správce, ve spodní liště Správa místo Účtu, přihlášení = jen Správa, osoby ve Správě jako karty. CSS: `.segment` se zalamuje (`flex-wrap`, rádius `--r-l`), `.supl .segment` na střed |
 | 2026-12-01 | v1.4.2: nedělitelné údaje, čitelná razítka i běžný text, kotvy pod lištou, prostor pro dotyk a přehlednější Správa a chybové stránky. |
 | 2026-12-01 | v1.4.3: boční menu Správy na desktopu, zalamované menu na mobilu, karty na plnou šířku sloupce a jednotné zarovnání polí a tlačítek. |
+| 2026-12-22 | v1.6.0: výběr věcí z dokladu — hořčicová karta ve frontě, formulář v dokladu, razítko „Vyber věci“ a přeškrtnuté nezařazené věci na účtence. |
 
 ## 12. Kontrolní seznam před odevzdáním UI
 

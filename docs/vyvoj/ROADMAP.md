@@ -16,6 +16,7 @@ Měřítko pro nové funkce: pomohou rodině najít věc, její doklad a záruku
 - Verze 1.4.4: rychlejší čtení dokladů modelem GPT-6.2 Sol, spolehlivější dohledání fotek, přesnější odhad ceny a denní strop nastavitelný ve Správě.
 - Verze 1.4.5: jeden schválený model pro čtení i fotky, nabídka podle nasazení ve Foundry.
 - Verze 1.5.0: čtení dokladů i přes OpenAI (přepínač ve Správě) a stránka O aplikaci.
+- Verze 1.6.0: výběr věcí z dokladu, do šuplíku jde jen to, co chceš evidovat.
 
 ## Co přijde
 

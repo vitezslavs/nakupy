@@ -54,7 +54,7 @@ ADMIN = os.environ.get("ADMIN", "ucet=/ucet admin=/admin provoz=/admin/provoz o-
 SAMPLE = """
 index=/ konci=/?z=konci vyrazene=/?stav=vyrazene hledani=/?q=projektor nic=/?q=nenajdes
 doklady=/faktury faktura=/faktura/1 faktura-dup=/faktura/2 faktura-eur=/faktura/3
-faktura-chyba=/faktura/4 faktura-cte=/faktura/5 faktura-dlouhy-obchod=/faktura/6
+faktura-chyba=/faktura/4 faktura-cte=/faktura/5 faktura-dlouhy-obchod=/faktura/6 faktura-vyber=/faktura/8
 vec=/vec/1 vec-skoncila=/vec/2 vec-reklamace=/vec/3 reklamace=/vec/3/reklamace
 vec-rozbita=/vec/4 vec-prodana=/vec/5 vec-vyrazena=/vec/6 vec-eur=/vec/7 vec-dlouhy-nazev=/vec/8
 vec-opravena=/vec/9 vec-neznamy-konec=/vec/10 nenalezeno=/vec/9999
@@ -573,7 +573,9 @@ with sync_playwright() as p:
             measured.append(dict(page=name, url=url, width=w, status=response.status if response else None))
 
         required = {
-            "index": '.prehled b', "vec": '.polaroid .razitko', "vec-reklamace": '.polaroid .razitko',
+            "index": 'main:has(.tiskarna.vyber .btn) .prehled b',
+            "faktura-vyber": 'input[name="vec-13"]:checked', "faktura-eur": '.uctenka s',
+            "vec": '.polaroid .razitko', "vec-reklamace": '.polaroid .razitko',
             "faktura": '.uctenka-radek a', "faktura-dup": '.uctenka .razitko',
             "faktura-cte": '.uctenka .razitko', "faktura-chyba": '.uctenka .razitko',
             "admin": 'form[action^="/admin/uzivatel/"] input[name="name"]',

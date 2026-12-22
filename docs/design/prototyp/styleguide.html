@@ -153,6 +153,28 @@
     <div class="fronta"><div class="tiskarna"><div class="tiskarna-stroj" aria-hidden="true"></div><div><b>faktura-alza.pdf</b><p>Čtu doklad… obvykle 1–3 minuty.</p></div></div></div>
   </section>
 
+  <section class="sekce"><h2>Tiskárna (doklad čeká na výběr)</h2>
+    <div class="fronta" aria-live="polite">
+      <div class="tiskarna vyber">
+        <div class="tiskarna-stroj" aria-hidden="true"></div>
+        <div><b>Alza.cz</b><p>Přečteno: 3&nbsp;věci. Co z toho patří do šuplíku?</p></div>
+        <div class="akce"><a class="btn btn-mala" href="#ukazka-vyberu">Vybrat věci</a>
+          <button class="btn btn-tichy btn-mala" type="button">Zařadit všechny</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sekce" id="ukazka-vyberu"><h2>Co z dokladu patří do šuplíku?</h2>
+    <form class="karta vyber-veci">
+      <p>Zaškrtni, co patří do šuplíku. Zbytek zůstane jen na dokladu a výběr můžeš kdykoli změnit.</p>
+      <label class="zatrzitko"><input type="checkbox" name="vec-1" value="1" checked><span>Chytrá zásuvka <span class="mute">449&nbsp;Kč</span></span></label>
+      <label class="zatrzitko"><input type="checkbox" name="vec-2" value="1"><span>Dětské pleny <span class="mute">599&nbsp;Kč</span></span></label>
+      <label class="zatrzitko"><input type="checkbox" name="vec-3" value="1"><span>Ovesné vločky <span class="mute">49&nbsp;Kč</span></span></label>
+      <div class="akce"><button class="btn btn-hlavni" type="button">Zařadit vybrané</button>
+        <button class="btn btn-tichy" type="button" onclick="this.form.querySelectorAll('[type=checkbox]').forEach(e=>e.checked=false)">Odškrtnout vše</button></div>
+    </form>
+  </section>
+
   <section class="sekce"><h2>Prázdný šuplík</h2>
     <div class="karta prazdno">
       <svg viewBox="0 0 140 90" aria-hidden="true"><rect x="10" y="30" width="120" height="54" rx="12" fill="#1C5A61"/><rect x="18" y="38" width="104" height="38" rx="7" fill="none" stroke="#FFFCF6" stroke-opacity=".25" stroke-width="2"/><rect x="52" y="50" width="36" height="10" rx="5" fill="#E0A526"/><path d="M40 30c6-14 20-22 30-22s24 8 30 22" fill="none" stroke="#DCCFB8" stroke-width="3" stroke-dasharray="4 6" stroke-linecap="round"/></svg>

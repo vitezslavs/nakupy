@@ -194,6 +194,9 @@ input[type=file]::file-selector-button{font:700 15px var(--f-text);color:var(--i
 .tiskarna.chyba{background:var(--cihla-sv)}
 .tiskarna.chyba .tiskarna-stroj::after{animation:none;height:30px;background:#fff;transform:rotate(6deg)}
 .tiskarna.chyba b{color:var(--cihla)}
+.tiskarna.vyber{background:var(--horcice-sv)}
+.tiskarna.vyber .tiskarna-stroj::after{animation:none;height:44px}
+.tiskarna.vyber b{overflow-wrap:anywhere}
 .tiskarna .akce{grid-column:1/-1;margin-top:4px}
 @media(min-width:760px){.tiskarna .akce{grid-column:auto 3;margin:0}.tiskarna{grid-template-columns:72px 1fr auto}}
 
@@ -306,7 +309,11 @@ details.uprava[open]>summary{margin-bottom:16px}
 .bez-spodni{padding-bottom:0}
 .prazdno .akce{justify-content:center;margin-top:16px}
 .detail-obsah .stitky+h1{margin-top:12px}
-.detail-dokladu > .akce + .uprava,.detail-dokladu .karta > .zatrzitko + .btn,.cedulka > .btn{margin-top:16px}
+.vyber-veci{display:grid;gap:8px}
+.sekce:has(.vyber-veci) + .detail{margin-top:28px}
+.vyber-veci>p{margin:0 0 8px}
+.vyber-veci .zatrzitko>span{min-width:0;overflow-wrap:anywhere}
+.detail-dokladu > .uprava + .uprava,.detail-dokladu > .akce + .uprava,.detail-dokladu .karta > .zatrzitko + .btn,.cedulka > .btn{margin-top:16px}
 .detail-dokladu > .nebezpecne-zona,.detail-dokladu > .sekce{margin-top:16px}
 .prihlaseni-zpet{text-align:center;margin-top:24px}
 

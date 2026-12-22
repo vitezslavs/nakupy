@@ -24,6 +24,7 @@ Nákupy jsou malá webová aplikace pro domácnost. Běží na vlastním počít
 ## Co umí
 
 - **Přečte doklad za tebe.** PDF, JPG, PNG nebo WebP, i víc souborů najednou. Pozná, když stejný doklad už máš.
+- **Eviduješ jen to, co chceš.** Z dokladu s více věcmi vybereš, co patří do šuplíku; zbytek zůstane jen na dokladu.
 - **Hlídá záruky.** U každé věci ukáže, kolik záruky zbývá, a na přehledu upozorní na ty, které končí do dvou měsíců.
 - **Najde věc i doklad.** Hledání podle názvu, výrobce, modelu nebo obchodu, třídění podle kategorií a podle toho, kdo doklad nahrál.
 - **Pamatuje si, co se s věcí dělo.** Reklamace, oprava, prodej nebo vyřazení; reklamační list připraví k tisku.

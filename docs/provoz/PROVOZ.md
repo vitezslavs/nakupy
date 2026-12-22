@@ -217,7 +217,7 @@ Příkaz neotevírá web ani nezakládá účet; po úspěchu odhlásí všechny
 
 V Dockeru od verze 1.4.0 otevři **Správa → Aktualizace → Zkontrolovat**. Novější publikované vydání ukáže poznámky a tlačítko **Aktualizovat na X**. Nech doběhnout rozpracované doklady, pořiď zálohu a aktualizaci potvrď. Aplikace ověří SHA-256 archivu, otestuje kandidáta, provede případné migrace a spustí nový kód bez výměny kontejneru. Při aktualizaci z verze 1.4.3 nebo novější stránka s povoleným JavaScriptem čeká na odpověď `/health`, že aktualizace už neběží, a pak se jednou obnoví. Výsledek najdeš ve Správě, kroky v logu a běžící verzi v `/health`. Na pozadí se nové verze samy nehledají.
 
-**Vrátit verzi Y** přepne pouze kód; databáze zůstane v novějším aditivním schématu. Aplikace drží aktuální a až dvě předchozí verze. Když web nejde otevřít, zastav službu, dosaď za `<Y>` skutečnou verzi z `code/releases/` a přepni odkaz ručně:
+**Vrátit verzi Y** přepne pouze kód; databáze zůstane v novějším aditivním schématu. Po návratu na verzi 1.5.0 nebo starší se v šuplíku ukážou i věci vynechané při výběru z dokladu; po nové aktualizaci výběr zase platí. Aplikace drží aktuální a až dvě předchozí verze. Když web nejde otevřít, zastav službu, dosaď za `<Y>` skutečnou verzi z `code/releases/` a přepni odkaz ručně:
 
 ```sh
 docker compose stop nakupy
